@@ -397,7 +397,14 @@ class WebAPI:
         # Login and the JSON-write check. The session middleware is added last so it runs first.
         session_secret(Path(self.default_dir))  # the cookie key file exists from startup
         settings_path = Path(self.default_dir) / "qbm_settings.yml"
-        auth_store = AuthStore(settings_path)
+        args_dict = dict(self.args) if isinstance(self.args, dict) else self.args
+        env_setup_token = os.environ.pop("QBT_DESKTOP_SETUP_TOKEN", "")
+        if os.getenv("QBT_DESKTOP_APP", "").lower() != "true":
+            env_setup_token = ""
+        setup_token = (args_dict.pop("_desktop_setup_token", "") if isinstance(args_dict, dict) else "") or env_setup_token
+        if isinstance(args_dict, dict):
+            object.__setattr__(self, "args", args_dict)
+        auth_store = AuthStore(settings_path, desktop_setup_token=setup_token)
         object.__setattr__(self, "auth_store", auth_store)
         self.app.add_middleware(AuthenticationMiddleware, store=auth_store, base_url=base_url)
         current_auth = auth_store.get()

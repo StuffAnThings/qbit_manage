@@ -164,9 +164,12 @@ def local_dir(config_dir):
     return config_dir
 
 
-def make_app(config_dir, host="127.0.0.1", base_url=""):
+def make_app(config_dir, host="127.0.0.1", base_url="", desktop_setup_token=""):
+    args = {"config_dir": str(config_dir), "base_url": base_url, "host": host}
+    if desktop_setup_token:
+        args["_desktop_setup_token"] = desktop_setup_token
     return create_app(
-        {"config_dir": str(config_dir), "base_url": base_url, "host": host},
+        args,
         multiprocessing.Value("b", False),
         multiprocessing.Lock(),
         queue.Queue(),
@@ -2370,3 +2373,148 @@ def test_invalid_security_settings_do_not_expose_exception_details(local_dir):
     assert "pydantic" not in msg
     assert "validation error" not in msg
     assert "traceback" not in msg
+
+
+# --- Desktop app first-run onboarding -----------------------------------------------------------------------
+
+
+def test_desktop_ensure_credentials_defers_to_setup_when_token_present(tmp_path):
+    path = tmp_path / "qbm_settings.yml"
+    env = {"QBT_DESKTOP_APP": "true", "QBT_DESKTOP_SETUP_TOKEN": "desktop-tok-1"}
+    assert auth.ensure_credentials(path, env) is True
+    assert not path.exists()
+    assert not (tmp_path / auth.INITIAL_PASSWORD_FILE).exists()
+
+    # Without a setup token, desktop still falls back to generating the initial password file.
+    assert auth.ensure_credentials(path, {"QBT_DESKTOP_APP": "true"}) is True
+    assert (tmp_path / auth.INITIAL_PASSWORD_FILE).exists()
+
+
+def test_desktop_setup_lifecycle_and_security(config_dir):
+    token = "desktop-tok-lifecycle"
+    app = make_app(config_dir, desktop_setup_token=token)
+
+    assert send(app, "GET", "/api/configs/config.yml").status == 401
+    redir = send(app, "GET", "/", headers=[("Accept", "text/html")])
+    assert redir.status == 302 and redir.header("location") == ["/login"]
+
+    login_html = send(app, "GET", "/login")
+    assert login_html.status == 200
+    assert 'id="setup-form"' in login_html.text
+    assert 'id="setup-missing-token"' in login_html.text
+    assert token not in login_html.text
+    assert auth.INITIAL_PASSWORD_FILE not in login_html.text
+
+    assert send(app, "GET", "/auth/desktop-setup").status == 404
+    assert send(app, "GET", "/auth/desktop-setup", headers=[("X-QBM-Setup-Token", "wrong")]).status == 404
+    status_resp = send(app, "GET", "/auth/desktop-setup", headers=[("X-QBM-Setup-Token", token)])
+    assert status_resp.status == 200 and status_resp.json() == {"setup_required": True}
+
+    assert (
+        send(
+            app,
+            "POST",
+            "/auth/setup",
+            body=b'{"setup_token":"x","username":"alice","password":"Tr0ub4dor&3x!"}',
+            content_type="text/plain",
+        ).status
+        == 415
+    )
+    assert (
+        send(
+            app,
+            "POST",
+            "/auth/setup",
+            body={"setup_token": "wrong", "username": "alice", "password": PASSWORD},
+        ).status
+        == 403
+    )
+    weak = send(
+        app,
+        "POST",
+        "/auth/setup",
+        body={"setup_token": token, "username": "alice", "password": "weak"},
+    )
+    assert weak.status == 400 and "weak" not in weak.text
+
+    ok = send(
+        app,
+        "POST",
+        "/auth/setup",
+        body={"setup_token": token, "username": "alice", "password": PASSWORD},
+    )
+    assert ok.status == 200 and ok.json()["success"] is True
+    cookie = cookie_header(cookie_of(ok))
+    assert send(app, "GET", "/api/configs/config.yml", headers=cookie).status == 200
+
+    loaded = auth.load_settings(config_dir / "qbm_settings.yml")
+    assert loaded.username == "alice" and auth.verify_password(PASSWORD, loaded.password_hash)
+
+    # Token is single-use and setup cannot be replayed.
+    assert (
+        send(
+            app,
+            "POST",
+            "/auth/setup",
+            body={"setup_token": token, "username": "attacker", "password": PASSWORD},
+        ).status
+        == 404
+    )
+    assert send(app, "GET", "/auth/desktop-setup", headers=[("X-QBM-Setup-Token", token)]).status == 404
+
+
+def test_desktop_setup_returns_not_required_when_already_configured(local_dir):
+    token = "desktop-tok-configured"
+    app = make_app(local_dir, desktop_setup_token=token)
+    assert send(app, "GET", "/auth/desktop-setup", headers=[("X-QBM-Setup-Token", "wrong")]).status == 404
+    resp = send(app, "GET", "/auth/desktop-setup", headers=[("X-QBM-Setup-Token", token)])
+    assert resp.status == 200 and resp.json() == {"setup_required": False}
+    assert send(app, "GET", "/auth/desktop-setup", headers=[("X-QBM-Setup-Token", token)]).status == 404
+    replayed = send(app, "POST", "/auth/setup", body={"setup_token": token, "username": "alice", "password": PASSWORD})
+    assert replayed.status == 404
+
+
+def test_desktop_setup_preserves_existing_api_key_on_4x_upgrade(config_dir):
+    write_settings(config_dir, enabled=False, method="none", api_key=API_KEY)
+    token = "desktop-tok-4x"
+    assert auth.ensure_credentials(config_dir / "qbm_settings.yml", {"QBT_DESKTOP_APP": "true", "QBT_DESKTOP_SETUP_TOKEN": token})
+    app = make_app(config_dir, desktop_setup_token=token)
+    ok = send(app, "POST", "/auth/setup", body={"setup_token": token, "username": "alice", "password": PASSWORD})
+    assert ok.status == 200
+    loaded = auth.load_settings(config_dir / "qbm_settings.yml")
+    assert loaded.mode == "local" and loaded.username == "alice" and loaded.api_key == API_KEY
+    assert send(app, "GET", "/api/configs/config.yml", headers=[("X-Api-Key", API_KEY)]).status == 200
+
+
+@pytest.mark.parametrize("content", ["authentication: [unclosed", "authentication: []\n", "authentication: {mode: Basic}\n"])
+def test_corrupted_settings_fail_closed_even_with_desktop_setup_token(config_dir, content):
+    (config_dir / "qbm_settings.yml").write_text(content, encoding="utf-8")
+    token = "desktop-tok-corrupt"
+    app = make_app(config_dir, desktop_setup_token=token)
+    assert send(app, "GET", "/api/configs/config.yml").status == 503
+    resp = send(app, "POST", "/auth/setup", body={"setup_token": token, "username": "alice", "password": PASSWORD})
+    assert resp.status == 404
+
+
+def test_desktop_setup_rejects_non_string_payloads_and_rate_limits_separately(config_dir):
+    token = "desktop-tok-ratelimit"
+    app = make_app(config_dir, desktop_setup_token=token)
+
+    assert send(app, "POST", "/auth/setup", body={"setup_token": token, "username": None, "password": PASSWORD}).status == 400
+    assert send(app, "POST", "/auth/setup", body=["not", "an", "object"]).status == 400
+
+    bad = {"setup_token": "wrong", "username": "a", "password": PASSWORD}
+    for _ in range(auth.MAX_AUTH_ATTEMPTS):
+        assert send(app, "POST", "/auth/setup", ip="203.0.113.5", body=bad).status == 403
+    assert send(app, "POST", "/auth/setup", ip="203.0.113.5", body=bad).status == 429
+    # Desktop setup probing does not lock out normal login checks for the address.
+    assert not auth.is_rate_limited("203.0.113.5")
+
+
+def test_non_desktop_ignores_env_setup_token(config_dir, monkeypatch):
+    monkeypatch.delenv("QBT_DESKTOP_APP", raising=False)
+    monkeypatch.setenv("QBT_DESKTOP_SETUP_TOKEN", "should-be-ignored")
+    app = make_app(config_dir)
+    assert "QBT_DESKTOP_SETUP_TOKEN" not in os.environ
+    assert send(app, "GET", "/api/configs/config.yml").status == 503
+    assert send(app, "GET", "/auth/desktop-setup", headers=[("X-QBM-Setup-Token", "should-be-ignored")]).status == 503

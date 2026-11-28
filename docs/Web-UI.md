@@ -27,7 +27,7 @@ The web server is off by default. Turn it on with `--web-server` or `QBT_WEB_SER
 
 - Docker and Unraid: add `QBT_WEB_USERNAME` and `QBT_WEB_PASSWORD`. Keep `QBT_WEB_SERVER=true`.
 - Python, binary, headless, or seedbox: add `--web-server` if you use the Web UI. The default bind is now `127.0.0.1`.
-- Desktop app: no change. Sign in with the generated password.
+- Desktop app: no change. On first start with no login yet, create your username and password directly in the app window.
 
 See [Security](Security#upgrading-to-50) for every install type.
 

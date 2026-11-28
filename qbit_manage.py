@@ -837,6 +837,9 @@ def main():
             # Create a copy of args to pass to the web server process
             process_args = args.copy()
             process_args["web_server"] = True  # Indicate this is for the web server
+            desktop_setup_token = os.environ.pop("QBT_DESKTOP_SETUP_TOKEN", "").strip()
+            if desktop_setup_token and os.getenv("QBT_DESKTOP_APP", "").lower() == "true":
+                process_args["_desktop_setup_token"] = desktop_setup_token
 
             web_process = multiprocessing.Process(
                 target=run_web_server,

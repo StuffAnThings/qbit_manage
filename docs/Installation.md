@@ -233,7 +233,7 @@ The web server is off by default. Turn it on with `--web-server` or `QBT_WEB_SER
 ### Upgrading to 5.0
 
 - Python, source, or standalone binary: add `--web-server` if you use the Web UI. It is off by default and binds to `127.0.0.1`.
-- Desktop app: no change. Sign in with the generated password on first start.
+- Desktop app: no change. On first start with no login yet, create your username and password directly in the app window.
 - Docker and Unraid: see [Docker Installation](Docker-Installation#upgrading-to-50) and [Unraid Installation](Unraid-Installation#upgrading-to-50).
 
 ## Changing the Web Server Port

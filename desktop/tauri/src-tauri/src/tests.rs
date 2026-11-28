@@ -78,3 +78,36 @@ fn try_bind_and_resolve_detect_port_conflicts() {
   assert!(fallback.1);
   assert_ne!(fallback.0, occupied_port);
 }
+
+#[test]
+fn desktop_setup_urls_and_tokens() {
+  let no_base: Vec<String> = vec![];
+  assert_eq!(
+    build_desktop_setup_url_for_port(&no_base, 8181),
+    "http://127.0.0.1:8181/auth/desktop-setup"
+  );
+  assert_eq!(
+    build_redirect_url_for_port(&no_base, 8181, None),
+    "http://127.0.0.1:8181"
+  );
+  assert_eq!(
+    build_redirect_url_for_port(&no_base, 8181, Some("abc123")),
+    "http://127.0.0.1:8181/login#setup_token=abc123"
+  );
+
+  let with_base = vec!["--base-url".to_string(), "/qbm".to_string()];
+  assert_eq!(
+    build_desktop_setup_url_for_port(&with_base, 9090),
+    "http://127.0.0.1:9090/qbm/auth/desktop-setup"
+  );
+  assert_eq!(
+    build_redirect_url_for_port(&with_base, 9090, Some("tok")),
+    "http://127.0.0.1:9090/qbm/login#setup_token=tok"
+  );
+
+  let t1 = generate_setup_token().expect("generate setup token");
+  let t2 = generate_setup_token().expect("generate second setup token");
+  assert_eq!(t1.len(), 64);
+  assert!(t1.chars().all(|c| c.is_ascii_hexdigit()));
+  assert_ne!(t1, t2);
+}

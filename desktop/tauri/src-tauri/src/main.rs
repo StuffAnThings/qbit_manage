@@ -65,7 +65,7 @@ struct StartupUiState {
 }
 
 enum ReadyOutcome {
-  Ready,
+  Ready { setup_required: bool },
   ProcessExited(Option<i32>),
   AuthUnusable,
   Superseded,
@@ -425,6 +425,47 @@ fn build_health_url_for_port(args: &[String], port: u16) -> String {
   format!("{}/api/health", build_server_url_for_port(args, port).trim_end_matches('/'))
 }
 
+fn build_desktop_setup_url_for_port(args: &[String], port: u16) -> String {
+  format!("{}/auth/desktop-setup", build_server_url_for_port(args, port).trim_end_matches('/'))
+}
+
+fn build_redirect_url_for_port(args: &[String], port: u16, setup_token: Option<&str>) -> String {
+  let base = build_server_url_for_port(args, port);
+  match setup_token {
+    Some(token) if !token.is_empty() => format!("{}/login#setup_token={}", base.trim_end_matches('/'), token),
+    _ => base,
+  }
+}
+
+#[cfg(target_os = "windows")]
+fn fill_random_bytes(buf: &mut [u8]) -> Result<(), String> {
+  #[link(name = "advapi32")]
+  extern "system" {
+    #[link_name = "SystemFunction036"]
+    fn rtl_gen_random(random_buffer: *mut u8, random_buffer_length: u32) -> u8;
+  }
+  let ok = unsafe { rtl_gen_random(buf.as_mut_ptr(), buf.len() as u32) };
+  if ok == 0 {
+    return Err("Failed to generate random desktop setup token from Windows CSPRNG.".to_string());
+  }
+  Ok(())
+}
+
+#[cfg(unix)]
+fn fill_random_bytes(buf: &mut [u8]) -> Result<(), String> {
+  let mut file = std::fs::File::open("/dev/urandom")
+    .map_err(|e| format!("Failed to open /dev/urandom for desktop setup token: {}", e))?;
+  file
+    .read_exact(buf)
+    .map_err(|e| format!("Failed to read /dev/urandom for desktop setup token: {}", e))
+}
+
+fn generate_setup_token() -> Result<String, String> {
+  let mut bytes = [0u8; 32];
+  fill_random_bytes(&mut bytes)?;
+  Ok(bytes.iter().map(|b| format!("{:02x}", b)).collect())
+}
+
 fn try_bind_port(bind_host: &str, port: u16) -> std::io::Result<u16> {
   let host = bind_host.trim().trim_matches(|c| c == '[' || c == ']');
   let addr_host = if host.is_empty() { "127.0.0.1" } else { host };
@@ -731,7 +772,25 @@ fn spawn_log_reader<R: Read + Send + 'static>(reader: R, app: AppHandle, stream_
   });
 }
 
-async fn wait_until_ready(args: &[String], port: u16, generation: u64, timeout: Duration) -> ReadyOutcome {
+async fn check_desktop_setup_required(client: &reqwest::Client, args: &[String], port: u16, setup_token: &str) -> bool {
+  let url = build_desktop_setup_url_for_port(args, port);
+  match client
+    .get(&url)
+    .header("X-QBM-Setup-Token", setup_token)
+    .send()
+    .await
+  {
+    Ok(resp) if resp.status().is_success() => resp
+      .json::<serde_json::Value>()
+      .await
+      .ok()
+      .and_then(|body| body.get("setup_required").and_then(|v| v.as_bool()))
+      .unwrap_or(false),
+    _ => false,
+  }
+}
+
+async fn wait_until_ready(args: &[String], port: u16, generation: u64, setup_token: &str, timeout: Duration) -> ReadyOutcome {
   let client = match reqwest::Client::builder()
     .no_proxy()
     .timeout(Duration::from_secs(HTTP_PROBE_TIMEOUT_SECS))
@@ -782,7 +841,8 @@ async fn wait_until_ready(args: &[String], port: u16, generation: u64, timeout: 
             if let Ok(root_resp) = client.get(&server_url).send().await {
               let status = root_resp.status().as_u16();
               if status < 500 {
-                return ReadyOutcome::Ready;
+                let setup_required = check_desktop_setup_required(&client, args, port, setup_token).await;
+                return ReadyOutcome::Ready { setup_required };
               }
               if status == 503 {
                 return ReadyOutcome::AuthUnusable;
@@ -827,8 +887,8 @@ fn force_open_app_window(app: &AppHandle) {
 
 
 
-fn redirect_to_server(app: &AppHandle, cfg: &AppConfig, port: u16) {
-  let url = build_server_url_for_port(&cfg.args, port);
+fn redirect_to_server(app: &AppHandle, cfg: &AppConfig, port: u16, setup_token: Option<&str>) {
+  let url = build_redirect_url_for_port(&cfg.args, port, setup_token);
   if let Some(win) = app.get_webview_window("main") {
     if let Ok(js_url) = serde_json::to_string(&url) {
       let _ = win.eval(&format!("window.location.replace({})", js_url));
@@ -836,7 +896,7 @@ fn redirect_to_server(app: &AppHandle, cfg: &AppConfig, port: u16) {
   }
 }
 
-fn start_server(app: &AppHandle, cfg: &AppConfig) -> Result<u16, String> {
+fn start_server(app: &AppHandle, cfg: &AppConfig, setup_token: &str) -> Result<u16, String> {
   let mut guard = SERVER_STATE.lock().unwrap();
 
   // Check if server is already running and clean up if needed
@@ -945,6 +1005,7 @@ fn start_server(app: &AppHandle, cfg: &AppConfig) -> Result<u16, String> {
   // - Force web server enabled for the Tauri app, regardless of inherited environment.
   cmd.env("QBT_WEB_SERVER", "true")
     .env("QBT_DESKTOP_APP", "true")  // Indicate running in desktop app to prevent browser opening
+    .env("QBT_DESKTOP_SETUP_TOKEN", setup_token)
     .args(&cfg.args)  // Pass command-line arguments to the binary
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
@@ -1022,7 +1083,17 @@ async fn launch_and_wait(app: AppHandle, cfg: AppConfig, generation: u64, timeou
   SERVER_LOGS.lock().unwrap().clear();
   let _ = app.emit("server-starting", ());
 
-  let port = match start_server(&app, &cfg) {
+  let setup_token = match generate_setup_token() {
+    Ok(token) => token,
+    Err(err_msg) => {
+      if !*SHOULD_EXIT.lock().unwrap() && is_current_generation(generation) {
+        emit_server_error(&app, err_msg, recent_server_logs());
+      }
+      return;
+    }
+  };
+
+  let port = match start_server(&app, &cfg, &setup_token) {
     Ok(p) => p,
     Err(err_msg) => {
       if !*SHOULD_EXIT.lock().unwrap() && is_current_generation(generation) {
@@ -1032,17 +1103,17 @@ async fn launch_and_wait(app: AppHandle, cfg: AppConfig, generation: u64, timeou
     }
   };
 
-  let outcome = wait_until_ready(&cfg.args, port, generation, timeout).await;
+  let outcome = wait_until_ready(&cfg.args, port, generation, &setup_token, timeout).await;
   if *SHOULD_EXIT.lock().unwrap() || !is_current_generation(generation) {
     return;
   }
 
   match outcome {
-    ReadyOutcome::Ready => {
+    ReadyOutcome::Ready { setup_required } => {
       SERVER_READY.store(true, Ordering::Relaxed);
       *LAST_STATUS_MESSAGE.lock().unwrap() = None;
       *LAST_STARTUP_ERROR.lock().unwrap() = None;
-      redirect_to_server(&app, &cfg, port);
+      redirect_to_server(&app, &cfg, port, if setup_required { Some(setup_token.as_str()) } else { None });
     }
     ReadyOutcome::Superseded => {}
     ReadyOutcome::ProcessExited(code) => {

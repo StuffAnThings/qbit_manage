@@ -167,6 +167,10 @@ body.login-page {
   margin-bottom: 0;
 }
 
+.login-form .form-help {
+  margin-bottom: 0;
+}
+
 .login-form .password-input-group .form-input {
   padding-right: var(--spacing-md);
 }

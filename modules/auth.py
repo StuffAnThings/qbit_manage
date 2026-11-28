@@ -371,14 +371,31 @@ def save_auth_settings(path: Path, settings: AuthSettings, expected: AuthSetting
         return False
 
 
+def is_unconfigured(path: Path) -> bool:
+    """True when qbm_settings.yml has no authentication credentials yet (and is not corrupted)."""
+    try:
+        data = _read_yaml(path)
+    except AuthSettingsError:
+        return False
+    if "authentication" not in data or data["authentication"] is None:
+        return True
+    try:
+        settings = AuthSettings(**_normalize(data["authentication"]))
+    except Exception:
+        return False
+    return settings.mode == "local" and not has_credentials(settings)
+
+
 class AuthStore:
     """Settings reader that reparses qbm_settings.yml only when the file changes."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, desktop_setup_token: str = ""):
         self.path = Path(path)
         self._key = None
         self._settings = None
         self._lock = threading.Lock()
+        self._setup_token = (desktop_setup_token or "").strip()
+        self._setup_lock = threading.Lock()
 
     def get(self):
         """Return the settings, or None when they are unusable (callers fail closed)."""
@@ -403,6 +420,58 @@ class AuthStore:
         with self._lock:
             self._key = None
         return ok
+
+    def is_setup_pending(self) -> bool:
+        """True only when launched by the desktop app with a bootstrap token and no login exists yet."""
+        with self._setup_lock:
+            if not self._setup_token:
+                return False
+        if self.get() is not None:
+            with self._setup_lock:
+                self._setup_token = ""
+            return False
+        return is_unconfigured(self.path)
+
+    def verify_setup_token(self, token: str, *, require_pending: bool = True) -> bool:
+        """Constant-time check of the desktop bootstrap token."""
+        if not token:
+            return False
+        with self._setup_lock:
+            expected = self._setup_token
+        if not expected or not hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
+            return False
+        if self.get() is not None:
+            return not require_pending
+        return is_unconfigured(self.path)
+
+    def consume_startup_token(self) -> None:
+        """Retire the startup token once the desktop shell confirms setup is not needed."""
+        with self._setup_lock:
+            self._setup_token = ""
+
+    def complete_setup(self, token: str, username: str, password_hash: str) -> str:
+        """Atomically persist the initial desktop login and retire the bootstrap token."""
+        with self._setup_lock:
+            if not self._setup_token:
+                return "already_configured"
+            if not token or not hmac.compare_digest(token.encode("utf-8"), self._setup_token.encode("utf-8")):
+                return "forbidden"
+            try:
+                raw = _read_yaml(self.path).get("authentication")
+                settings = AuthSettings(**_normalize(raw)) if raw else AuthSettings()
+            except Exception:
+                return "error"
+            if settings.mode != "local" or has_credentials(settings):
+                self._setup_token = ""
+                return "already_configured"
+            updated = settings.model_copy(update={"mode": "local", "username": username, "password_hash": password_hash})
+            if not save_auth_settings(self.path, updated):
+                return "error"
+            self._setup_token = ""
+        with self._lock:
+            self._key = None
+        (self.path.parent / INITIAL_PASSWORD_FILE).unlink(missing_ok=True)
+        return "ok"
 
 
 # --- Credentials ---------------------------------------------------------------------------------------
@@ -513,6 +582,9 @@ def ensure_credentials(path: Path, env) -> bool:
         logger.warning(
             "oidc_claim_first_login is enabled: the next successful OpenID Connect sign-in will be bound as the allowed user."
         )
+    desktop_setup = str(env.get("QBT_DESKTOP_APP", "")).lower() == "true" and bool(
+        str(env.get("QBT_DESKTOP_SETUP_TOKEN", "")).strip()
+    )
     overrides = {}
     if env.get("QBT_PUBLIC_URL"):
         overrides["public_url"] = env["QBT_PUBLIC_URL"].strip()
@@ -526,7 +598,7 @@ def ensure_credentials(path: Path, env) -> bool:
             logger.error(f"Web server not started: QBT_PUBLIC_URL/QBT_TRUSTED_PROXIES rejected: {_clean_error(e)}")
             return False
         if updated != settings:
-            if raw and not save_auth_settings(path, updated):
+            if (raw or desktop_setup) and not save_auth_settings(path, updated):
                 return False
             raw = raw or updated.model_dump()
             settings = updated
@@ -573,6 +645,9 @@ def ensure_credentials(path: Path, env) -> bool:
     if raw and settings.mode != "local":
         logger.error(f"Web server not started: authentication mode {settings.mode} is not fully configured in {path}")
         return False
+    if desktop_setup:
+        logger.info("First run: waiting for desktop app setup to create a web login.")
+        return True
     password = secrets.token_urlsafe(15)
     settings.mode, settings.username, settings.password_hash = "local", "admin", hash_password(password)
     password_file = path.parent / INITIAL_PASSWORD_FILE
@@ -863,10 +938,25 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
         self.base_url = base_url
         self.api = f"{base_url}/api"
         self.public_get = tuple(f"{base_url}{p}" for p in ("/static", "/api/health", "/site.webmanifest"))
-        self.login_paths = {f"{base_url}{p}" for p in ("/login", "/auth/oidc/login", "/auth/oidc/callback")}
+        self.setup_paths = {f"{base_url}{p}" for p in ("/login", "/auth/setup", "/auth/desktop-setup")}
+        self.login_paths = self.setup_paths | {f"{base_url}{p}" for p in ("/auth/oidc/login", "/auth/oidc/callback")}
 
     def _is_api(self, path: str) -> bool:
         return path == self.api or path.startswith(self.api + "/")
+
+    async def _dispatch_setup_pending(self, request: Request, call_next, path: str):
+        if request.method in UNSAFE_METHODS:
+            if not json_write_ok(request):
+                return PlainTextResponse("Writes need Content-Type: application/json", status_code=415)
+            if not same_origin_ok(request, AuthSettings()):
+                logger.info(f"Cross-site write refused for {clean_for_log(path)} from {client_ip(request)}")
+                return PlainTextResponse("Cross-site request refused", status_code=403)
+        if path in self.setup_paths:
+            return await call_next(request)
+        wants_page = request.method == "GET" and "text/html" in request.headers.get("accept", "")
+        if wants_page and not self._is_api(path):
+            return RedirectResponse(f"{self.base_url}/login", status_code=302)
+        return PlainTextResponse("Initial setup required", status_code=401)
 
     async def _identify(self, request: Request, settings: AuthSettings, ip: str):
         """Return how the request proved itself (api_key, basic, session), None, or "limited"."""
@@ -906,6 +996,8 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         settings = self.store.get()
         if settings is None:
+            if self.store.is_setup_pending():
+                return await self._dispatch_setup_pending(request, call_next, path)
             return PlainTextResponse("Authentication settings could not be used", status_code=503)
         if request.method in UNSAFE_METHODS and not (self._is_api(path) and "x-api-key" in request.headers):
             # A cross-site page cannot set X-Api-Key without a CORS preflight, so those requests skip these checks.
@@ -970,6 +1062,51 @@ def _oidc_error(
     )
 
 
+def _render_desktop_setup_form() -> str:
+    return (
+        '<div id="setup-missing-token" class="login-notice" role="status">'
+        "First-run setup must be completed from the qBit Manage desktop app window. "
+        "Once you create your login there, reload this page to sign in."
+        "</div>"
+        '<form id="setup-form" class="login-form hidden">'
+        '<p class="login-notice" role="status">'
+        "Welcome to qBit Manage! Create an administrator account to secure the Web UI."
+        "</p>"
+        '<div class="form-group">'
+        '<label for="setup-username" class="form-label">Username</label>'
+        '<input id="setup-username" name="username" class="form-input" value="admin" '
+        'autocomplete="username" required autofocus>'
+        '<p class="form-help">3-50 characters: letters, numbers, underscores, or hyphens.</p>'
+        "</div>"
+        '<div class="form-group">'
+        '<label for="setup-password" class="form-label">Password</label>'
+        '<div class="password-input-group">'
+        '<input id="setup-password" name="password" type="password" '
+        'class="form-input hide-password-toggle" autocomplete="new-password" required>'
+        '<button type="button" class="password-toggle" data-target="setup-password" '
+        'aria-label="Show password" aria-pressed="false"></button>'
+        "</div>"
+        '<p class="form-help">'
+        "8+ characters with at least 3 of: uppercase, lowercase, number, special (!@#$%^&amp;*)."
+        "</p>"
+        "</div>"
+        '<div class="form-group">'
+        '<label for="setup-confirm-password" class="form-label">Confirm password</label>'
+        '<div class="password-input-group">'
+        '<input id="setup-confirm-password" name="confirm_password" type="password" '
+        'class="form-input hide-password-toggle" autocomplete="new-password" required>'
+        '<button type="button" class="password-toggle" data-target="setup-confirm-password" '
+        'aria-label="Show password" aria-pressed="false"></button>'
+        "</div>"
+        "</div>"
+        '<div id="msg" class="login-error hidden" role="alert" aria-live="polite"></div>'
+        '<button type="submit" id="setup-submit" class="btn btn-primary login-btn">'
+        "Create Account &amp; Sign In"
+        "</button>"
+        "</form>"
+    )
+
+
 def build_auth_router(store: AuthStore, base_url: str) -> APIRouter:
     router = APIRouter()
 
@@ -978,6 +1115,10 @@ def build_auth_router(store: AuthStore, base_url: str) -> APIRouter:
 
     @router.get("/login")
     async def login_page(request: Request):
+        if store.is_setup_pending():
+            return HTMLResponse(
+                _render_login_shell(base_url, subtitle="Create your admin login", local=_render_desktop_setup_form())
+            )
         settings = store.get()
         if settings is None:
             return unusable()
@@ -1013,7 +1154,7 @@ def build_auth_router(store: AuthStore, base_url: str) -> APIRouter:
                 '<div class="password-input-group">'
                 '<input id="login-password" name="password" type="password" '
                 'class="form-input hide-password-toggle" autocomplete="current-password" required>'
-                '<button type="button" id="password-toggle" class="password-toggle" '
+                '<button type="button" id="password-toggle" class="password-toggle" data-target="login-password" '
                 'aria-label="Show password" aria-pressed="false"></button>'
                 "</div>"
                 "</div>"
@@ -1024,8 +1165,81 @@ def build_auth_router(store: AuthStore, base_url: str) -> APIRouter:
         subtitle = "Sign in with your identity provider" if oidc and not has_local else "Sign in to continue"
         return HTMLResponse(_render_login_shell(base_url, subtitle=subtitle, oidc=oidc, divider=divider, local=local))
 
+    @router.get("/auth/desktop-setup")
+    async def desktop_setup_status(request: Request):
+        settings = store.get()
+        ip = client_ip(request, settings)
+        if not _limiter.test(_FAILURE_LIMIT, "desktop_setup", ip):
+            return _limited_response()
+        token = request.headers.get("x-qbm-setup-token", "")
+        if not store.verify_setup_token(token, require_pending=False):
+            if token:
+                _limiter.hit(_FAILURE_LIMIT, "desktop_setup", ip)
+            return PlainTextResponse("Not found", status_code=404)
+        pending = store.is_setup_pending()
+        if not pending:
+            store.consume_startup_token()
+        return JSONResponse({"setup_required": pending})
+
+    @router.post("/auth/setup")
+    async def desktop_setup(request: Request):
+        if not store.is_setup_pending():
+            return PlainTextResponse("Not found", status_code=404)
+        ip = client_ip(request)
+        if not _limiter.test(_FAILURE_LIMIT, "desktop_setup", ip):
+            return _limited_response()
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("body must be a JSON object")
+            raw_token = body.get("setup_token")
+            raw_username = body.get("username")
+            raw_password = body.get("password")
+            if not isinstance(raw_token, str) or not isinstance(raw_username, str) or not isinstance(raw_password, str):
+                raise ValueError("fields must be strings")
+            token = raw_token
+            username = raw_username.strip()
+            password = raw_password
+        except Exception:
+            return JSONResponse({"success": False, "message": "Invalid request"}, status_code=400)
+        if not store.verify_setup_token(token, require_pending=True):
+            _limiter.hit(_FAILURE_LIMIT, "desktop_setup", ip)
+            return JSONResponse(
+                {
+                    "success": False,
+                    "message": "Invalid or expired setup token. Restart the desktop app and try again.",
+                },
+                status_code=403,
+            )
+        if not username or not password:
+            return JSONResponse({"success": False, "message": "Username and password are required"}, status_code=400)
+        try:
+            SecuritySettingsRequest(username=username, password=password)
+        except ValidationError as e:
+            return JSONResponse({"success": False, "message": _clean_error(e)}, status_code=400)
+        hashed = await hash_password_async(password)
+        outcome = await run_in_threadpool(store.complete_setup, token, username, hashed)
+        if outcome == "forbidden":
+            _limiter.hit(_FAILURE_LIMIT, "desktop_setup", ip)
+            return JSONResponse(
+                {
+                    "success": False,
+                    "message": "Invalid or expired setup token. Restart the desktop app and try again.",
+                },
+                status_code=403,
+            )
+        if outcome == "already_configured":
+            return JSONResponse({"success": False, "message": "Initial setup has already been completed."}, status_code=409)
+        if outcome != "ok":
+            return JSONResponse({"success": False, "message": "Could not save authentication settings."}, status_code=500)
+        logger.info(f"First-run desktop setup completed for user={clean_for_log(username)}")
+        _start_session(request, username)
+        return JSONResponse({"success": True})
+
     @router.post("/login")
     async def login(request: Request):
+        if store.is_setup_pending():
+            return PlainTextResponse("Initial setup required", status_code=409)
         settings = store.get()
         if settings is None:
             return unusable()

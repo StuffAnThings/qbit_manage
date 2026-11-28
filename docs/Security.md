@@ -98,7 +98,7 @@ Before 5.0.0 the web server was on for installs outside a container, including h
 
 **Desktop app**
 
-The app turns the web server on and binds to `127.0.0.1`. The generated password is in `qbm_initial_password.txt` in the app's config folder: `%APPDATA%\qbit-manage` on Windows, `~/Library/Application Support/qbit-manage` on macOS, and `~/.config/qbit-manage` on Linux. The login page names the file while it exists.
+The app turns the web server on and binds to `127.0.0.1`. On first launch with no configured login, the desktop window prompts you directly to create your administrator username and password and signs you in immediately (config lives in `%APPDATA%\qbit-manage` on Windows, `~/Library/Application Support/qbit-manage` on macOS, and `~/.config/qbit-manage` on Linux). If the desktop binary is launched standalone without the desktop shell, it generates `qbm_initial_password.txt` in that folder instead.
 
 **If your web server was reachable by others before 5.0.0**
 
