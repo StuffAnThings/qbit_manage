@@ -566,7 +566,7 @@ fn cleanup_and_exit_with_app(app: &AppHandle) {
 
 
 async fn wait_until_ready(args: &[String], timeout: Duration) -> bool {
-  let client = match reqwest::Client::builder().danger_accept_invalid_certs(true).build() {
+  let client = match reqwest::Client::builder().build() {
     Ok(client) => client,
     Err(_) => return false,
   };
