@@ -375,7 +375,7 @@ def is_unconfigured(path: Path) -> bool:
     """True when qbm_settings.yml has no authentication credentials yet (and is not corrupted)."""
     try:
         data = _read_yaml(path)
-    except AuthSettingsError:
+    except Exception:
         return False
     if "authentication" not in data or data["authentication"] is None:
         return True

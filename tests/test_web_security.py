@@ -2493,7 +2493,7 @@ def test_corrupted_settings_fail_closed_even_with_desktop_setup_token(config_dir
     app = make_app(config_dir, desktop_setup_token=token)
     assert send(app, "GET", "/api/configs/config.yml").status == 503
     resp = send(app, "POST", "/auth/setup", body={"setup_token": token, "username": "alice", "password": PASSWORD})
-    assert resp.status == 404
+    assert resp.status == 503
 
 
 def test_desktop_setup_rejects_non_string_payloads_and_rate_limits_separately(config_dir):
