@@ -1177,11 +1177,10 @@ class Config:
                 self.torrents_dir = self.util.check_for_attribute(
                     self.data, "torrents_dir", parent="directory", var_type="path", default_is_none=True
                 )
-                if (
-                    self.torrents_dir
-                    and os.path.isdir(self.torrents_dir)
-                    and not any(File.endswith(".torrent") for File in os.listdir(self.torrents_dir))
-                ):
+                if self.torrents_dir and not os.path.isdir(self.torrents_dir):
+                    logger.warning(f"Config Warning: torrents_dir {self.torrents_dir} is not a directory; ignoring it")
+                    self.torrents_dir = None
+                elif self.torrents_dir and not any(File.endswith(".torrent") for File in os.listdir(self.torrents_dir)):
                     logger.warning(f"Config Warning: The location {self.torrents_dir} does not contain any .torrents")
             else:
                 self.torrents_dir = self.util.check_for_attribute(

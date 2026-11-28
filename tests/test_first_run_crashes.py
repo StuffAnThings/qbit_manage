@@ -59,6 +59,42 @@ def test_webhook_failed_is_logged_not_raised(log):
     log.warning.assert_called_once()
 
 
+def test_failed_webhook_does_not_block_second_request_on_request_exception(log, monkeypatch):
+    monkeypatch.setattr(webhooks_mod, "set", list, raising=False)  # keep the failing webhook first
+    good = "https://good.example.com"
+    bad = "https://bad.example.com"
+    config = MagicMock()
+    response = MagicMock(status_code=200)
+    response.json.return_value = {}
+
+    def post(url, json=None):
+        if url == bad:
+            raise requests.exceptions.ConnectionError("unreachable")
+        return response
+
+    config.post.side_effect = post
+    hooks = Webhooks(config, {"error": [bad, good]})
+    hooks.error_hooks("boom", "Test")
+    assert good in [call.args[0] for call in config.post.call_args_list]
+    log.warning.assert_called_once()
+
+
+def test_failed_webhook_does_not_block_second_request_on_notifiarr_failed(log, monkeypatch):
+    monkeypatch.setattr(webhooks_mod, "set", list, raising=False)  # keep the failing webhook first
+    good = "https://good.example.com"
+    config = MagicMock()
+    response = MagicMock(status_code=200)
+    response.json.return_value = {}
+    config.post.return_value = response
+    notifiarr = MagicMock()
+    notifiarr.notification.side_effect = Failed("notifiarr down")
+    hooks = Webhooks(config, {"error": ["notifiarr", good]}, notifiarr=notifiarr)
+    hooks.error_hooks("boom", "Test")
+    notifiarr.notification.assert_called_once()
+    assert config.post.call_args.args[0] == good
+    log.warning.assert_called_once()
+
+
 def _directory_config(tmp_path, torrents_dir):
     cfg = object.__new__(Config)
     cfg.data = {"directory": {"root_dir": str(tmp_path), "torrents_dir": str(torrents_dir)}}
@@ -92,4 +128,5 @@ def test_file_torrents_dir_does_not_crash(tmp_path, log):
     not_a_dir.write_text("x", encoding="utf-8")
     cfg = _directory_config(tmp_path, not_a_dir)
     cfg.process_config_directories()
-    assert cfg.torrents_dir is not None
+    assert cfg.torrents_dir is None
+    assert "is not a directory" in str(log.warning.call_args)
