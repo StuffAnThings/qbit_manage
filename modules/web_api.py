@@ -55,6 +55,7 @@ from modules.auth import AuthStore
 from modules.auth import OidcDiscoveryRequest
 from modules.auth import RotatingSessionMiddleware
 from modules.auth import SecuritySettingsRequest
+from modules.auth import _clean_error
 from modules.auth import build_auth_router
 from modules.auth import clean_for_log
 from modules.auth import client_ip
@@ -2021,7 +2022,8 @@ class WebAPI:
                 updated.username = request.username
             AuthSettings.model_validate(updated.model_dump())
         except ValueError as e:
-            return _refused(400, str(e))
+            logger.warning(f"Invalid security settings rejected: {clean_for_log(_clean_error(e))}")
+            return _refused(400, "Invalid security settings")
 
         changed = (
             bool(request.password)

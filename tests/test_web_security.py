@@ -2350,3 +2350,23 @@ def test_save_auth_settings_omits_default_empty_keys(tmp_path):
     raw = ruamel.yaml.YAML(typ="safe").load(path.read_text(encoding="utf-8"))["authentication"]
     assert set(raw) == {"mode", "username", "password_hash"}
     assert raw["mode"] == "local"
+
+
+def test_invalid_security_settings_do_not_expose_exception_details(local_dir):
+    app = make_app(local_dir)
+    cookie = session_login(app)
+    resp = send(
+        app,
+        "PUT",
+        "/api/security",
+        headers=cookie,
+        body={"mode": "bogus-secret-marker", "current_password": PASSWORD},
+    )
+    data = resp.json()
+    assert resp.status == 400
+    assert data["success"] is False
+    msg = data["message"].lower()
+    assert "bogus-secret-marker" not in msg
+    assert "pydantic" not in msg
+    assert "validation error" not in msg
+    assert "traceback" not in msg
