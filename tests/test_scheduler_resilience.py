@@ -158,3 +158,76 @@ def test_legacy_migration_writes_settings_file_0600(tmp_path):
     (tmp_path / "schedule.yml").write_text("type: interval\nvalue: 30\n")
     sched = Scheduler(config_dir=str(tmp_path), suppress_logging=True)
     assert sched.settings_file.stat().st_mode & 0o777 == 0o600
+
+
+def test_legacy_migration_acquires_settings_lock(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from modules import util
+
+    sched = Scheduler(config_dir=str(tmp_path), suppress_logging=True)
+    sched.legacy_schedule_file.write_text("type: interval\nvalue: 30\n", encoding="utf-8")
+
+    events = []
+    real_lock = util.settings_lock
+
+    @contextmanager
+    def tracked_lock(path):
+        events.append(("enter", path))
+        with real_lock(path):
+            yield
+        events.append(("exit", path))
+
+    monkeypatch.setattr(util, "settings_lock", tracked_lock)
+    assert sched._migrate_legacy_schedule_file(suppress_logging=True) is True
+    assert events == [("enter", sched.settings_file), ("exit", sched.settings_file)]
+    assert not sched.legacy_schedule_file.exists()
+
+
+def test_legacy_migration_preserves_existing_authentication(tmp_path):
+    from modules.util import YAML
+
+    sched = Scheduler(config_dir=str(tmp_path), suppress_logging=True)
+    sched.settings_file.write_text(
+        "authentication:\n  mode: local\n  username: admin\n  password_hash: secret-hash\n",
+        encoding="utf-8",
+    )
+    sched.legacy_schedule_file.write_text("type: interval\nvalue: 45\ndisabled: false\n", encoding="utf-8")
+
+    assert sched._migrate_legacy_schedule_file(suppress_logging=True) is True
+
+    migrated = YAML(str(sched.settings_file)).data
+    assert migrated["authentication"] == {"mode": "local", "username": "admin", "password_hash": "secret-hash"}
+    assert migrated["schedule"]["type"] == "interval"
+    assert migrated["schedule"]["value"] == 45
+    assert migrated["schedule"]["disabled"] is False
+    assert not sched.legacy_schedule_file.exists()
+
+
+def test_legacy_migration_does_not_overwrite_existing_schedule(tmp_path):
+    from modules.util import YAML
+
+    sched = Scheduler(config_dir=str(tmp_path), suppress_logging=True)
+    sched.settings_file.write_text(
+        'authentication:\n  mode: local\nschedule:\n  type: cron\n  value: "0 * * * *"\n',
+        encoding="utf-8",
+    )
+    sched.legacy_schedule_file.write_text("type: interval\nvalue: 45\n", encoding="utf-8")
+
+    assert sched._migrate_legacy_schedule_file(suppress_logging=True) is True
+
+    data = YAML(str(sched.settings_file)).data
+    assert data["authentication"] == {"mode": "local"}
+    assert data["schedule"] == {"type": "cron", "value": "0 * * * *"}
+    assert not sched.legacy_schedule_file.exists()
+
+
+def test_legacy_migration_refuses_to_overwrite_unreadable_settings_file(tmp_path):
+    sched = Scheduler(config_dir=str(tmp_path), suppress_logging=True)
+    corrupt_content = "authentication: [\nunterminated\n"
+    sched.settings_file.write_text(corrupt_content, encoding="utf-8")
+    sched.legacy_schedule_file.write_text("type: interval\nvalue: 30\n", encoding="utf-8")
+
+    assert sched._migrate_legacy_schedule_file(suppress_logging=True) is False
+    assert sched.settings_file.read_text(encoding="utf-8") == corrupt_content
+    assert sched.legacy_schedule_file.exists()

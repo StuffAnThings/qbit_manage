@@ -66,6 +66,7 @@ logger = _LoggerProxy()
 MODES = ("local", "oidc", "api_only")
 LEGACY_METHODS = {"basic": "local", "external": "local", "api_only": "local", "none": "local"}
 MAX_AUTH_ATTEMPTS = 10
+MAX_PASSWORD_LENGTH = 1024
 INITIAL_PASSWORD_FILE = "qbm_initial_password.txt"
 SESSION_KEY_FILE = ".qbm_session_key"
 SESSION_COOKIE = "qbm_session"
@@ -157,6 +158,8 @@ def check_password_strength(v: str) -> str:
     if v:
         if len(v) < 8:
             raise ValueError("Password must be at least 8 characters")
+        if len(v) > MAX_PASSWORD_LENGTH:
+            raise ValueError(f"Password must be at most {MAX_PASSWORD_LENGTH} characters")
         kinds = [bool(re.search(p, v)) for p in (r"[A-Z]", r"[a-z]", r"\d", r"[!@#$%^&*]")]
         if sum(kinds) < 3:
             raise ValueError(
@@ -410,7 +413,12 @@ class AuthStore:
                 try:
                     self._settings = load_settings(self.path)
                 except AuthSettingsError as e:
-                    logger.error(f"Authentication settings unusable, denying web requests until fixed: {e}")
+                    with self._setup_lock:
+                        setup_active = bool(self._setup_token)
+                    if setup_active and is_unconfigured(self.path):
+                        logger.debug(f"Authentication settings not yet configured during desktop setup: {e}")
+                    else:
+                        logger.error(f"Authentication settings unusable, denying web requests until fixed: {e}")
                     self._settings = None
                 self._key = key
             return self._settings
@@ -730,6 +738,9 @@ async def password_ok(ip: str, username: str, password: str, settings: AuthSetti
     async with _password_lock():
         if is_rate_limited(ip):
             return None
+        if len(password) > MAX_PASSWORD_LENGTH:
+            record_failure(ip)
+            return False
         if await run_in_threadpool(check_login, username, password, settings):
             return True
         record_failure(ip)

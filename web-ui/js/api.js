@@ -62,6 +62,7 @@ class API {
 
             if (response.status === 401) {
                 window.location.href = `${this.baseUrl}/login`;
+                throw new APIError('Authentication required', 401, { redirect: true });
             }
 
             if (!response.ok) {

@@ -647,12 +647,33 @@ def test_blank_oidc_client_secret_keeps_the_stored_one(config_dir):
         config_dir, **oidc_settings(username="owner", password_hash=hash_password(PASSWORD), allow_local_login=True).model_dump()
     )
     app = make_app(config_dir)
-    body = {"oidc_client_id": "renamed", "current_password": PASSWORD}
+    body = {"oidc_sub": "user-2", "oidc_client_secret": "", "current_password": PASSWORD}
     assert send(
         app, "PUT", "/api/security", headers=list(basic().items()) + [("Origin", "http://127.0.0.1:8181")], body=body
     ).json()["success"]
     stored = auth.load_settings(config_dir / "qbm_settings.yml")
-    assert stored.oidc_client_id == "renamed" and stored.oidc_client_secret == "s"
+    assert stored.oidc_sub == "user-2" and stored.oidc_client_secret == "s"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"oidc_client_id": "public-pkce-client"},
+        {"oidc_metadata_url": "https://other-idp.example/.well-known/openid-configuration"},
+    ],
+)
+def test_changing_oidc_provider_or_client_with_blank_secret_clears_stored_secret(config_dir, change):
+    write_settings(
+        config_dir, **oidc_settings(username="owner", password_hash=hash_password(PASSWORD), allow_local_login=True).model_dump()
+    )
+    app = make_app(config_dir)
+    body = {**change, "oidc_client_secret": "", "current_password": PASSWORD}
+    resp = send(app, "PUT", "/api/security", headers=list(basic().items()) + [("Origin", "http://127.0.0.1:8181")], body=body)
+    assert resp.status == 200 and resp.json()["success"] is True
+    stored = auth.load_settings(config_dir / "qbm_settings.yml")
+    assert stored.oidc_client_secret == ""
+    for k, v in change.items():
+        assert getattr(stored, k) == v
 
 
 # --- Log masking ------------------------------------------------------------------------------------------
@@ -2092,6 +2113,18 @@ def test_an_empty_restored_backup_is_refused_not_silently_dropped(local_dir):
     assert "qbt-secret-pass" in (local_dir / "config.yml").read_text()
 
 
+def test_empty_restored_backup_for_section_without_host_keys_returns_400(local_dir):
+    backups = local_dir / ".backups"
+    backups.mkdir(exist_ok=True)
+    (backups / "config_20260101_000000.yml").write_text("", encoding="utf-8")
+    body = {"data": {"notifiarr": {"apikey": REDACTED}}, "restored_from": "config_20260101_000000.yml"}
+    app = make_app(local_dir)
+    resp = send(app, "PUT", "/api/configs/config.yml", headers=KEY, body=body)
+    assert resp.status == 400
+    assert "empty" in resp.json()["detail"].lower()
+    assert "notifiarr-secret-key" in (local_dir / "config.yml").read_text(encoding="utf-8")
+
+
 def test_validate_keeps_the_editors_unsaved_secrets(local_dir, monkeypatch):
     import modules.web_api as web_api
 
@@ -2334,6 +2367,75 @@ def test_oidc_link_rejects_unsafe_authorize_redirect_and_keeps_stored_secret_iso
     assert resp.status == 502 and seen_secrets == [""]
 
 
+def test_oidc_link_public_pkce_client_clears_previous_stored_secret(local_dir, monkeypatch):
+    auth._oidc_link_pending._items.clear()
+    auth._oidc_link_results._items.clear()
+    local_settings(
+        local_dir,
+        mode="oidc",
+        public_url="https://qbm.example.com",
+        oidc_metadata_url="https://old-idp.example/.well-known/openid-configuration",
+        oidc_client_id="old-confidential-client",
+        oidc_client_secret="OLD-SECRET-CANARY",
+        oidc_sub="old-sub",
+        allow_local_login=True,
+    )
+
+    class Client:
+        async def authorize_redirect(self, request, redirect_uri, **kw):
+            return auth.RedirectResponse("https://pkce-idp.example/authorize?state=pkce-link-state")
+
+        async def authorize_access_token(self, request):
+            return {"userinfo": {"sub": "pkce-sub-123"}}
+
+    monkeypatch.setattr(auth, "oidc_client", lambda settings: Client())
+    app = make_app(local_dir)
+    _, cookie = login(app)
+    started = send(
+        app,
+        "POST",
+        "/api/security/oidc/link",
+        headers=cookie,
+        body={
+            "public_url": "https://qbm.example.com",
+            "oidc_metadata_url": "https://pkce-idp.example/.well-known/openid-configuration",
+            "oidc_client_id": "public-pkce-client",
+            "oidc_client_secret": "",
+        },
+    )
+    assert started.status == 200
+    link_cookie = new_cookie(started, cookie)
+    cb = send(app, "GET", "/auth/oidc/callback?code=c&state=pkce-link-state", headers=link_cookie)
+    assert cb.status == 302
+    final_cookie = new_cookie(cb, link_cookie)
+
+    sec = send(app, "GET", "/api/security", headers=final_cookie)
+    assert sec.status == 200 and sec.json()["oidc_link"]["has_client_secret"] is False
+
+    saved = send(
+        app,
+        "PUT",
+        "/api/security",
+        headers=final_cookie,
+        body={
+            "mode": "oidc",
+            "public_url": "https://qbm.example.com",
+            "oidc_metadata_url": "https://pkce-idp.example/.well-known/openid-configuration",
+            "oidc_client_id": "public-pkce-client",
+            "oidc_client_secret": "",
+            "oidc_sub": "pkce-sub-123",
+            "allow_local_login": True,
+            "current_password": PASSWORD,
+        },
+    )
+    assert saved.status == 200 and saved.json()["success"] is True
+    stored = auth.load_settings(local_dir / "qbm_settings.yml")
+    assert stored.oidc_metadata_url == "https://pkce-idp.example/.well-known/openid-configuration"
+    assert stored.oidc_client_id == "public-pkce-client"
+    assert stored.oidc_client_secret == ""
+    assert stored.oidc_sub == "pkce-sub-123"
+
+
 def test_oidc_claim_first_login_stale_reauth_does_not_bind_sub(config_dir, monkeypatch):
     write_settings(config_dir, **oidc_settings(oidc_sub="", oidc_claim_first_login=True).model_dump())
     client = MagicMock()
@@ -2521,3 +2623,52 @@ def test_non_desktop_ignores_env_setup_token(config_dir, monkeypatch):
     assert "QBT_DESKTOP_SETUP_TOKEN" not in os.environ
     assert send(app, "GET", "/api/configs/config.yml").status == 503
     assert send(app, "GET", "/auth/desktop-setup", headers=[("X-QBM-Setup-Token", "should-be-ignored")]).status == 503
+
+
+def test_oversized_password_rejected_without_argon2_and_rate_limited(local_dir, monkeypatch):
+    calls = []
+    monkeypatch.setattr(auth, "verify_password", lambda *args, **kwargs: calls.append(args) or False)
+    too_long = "A1!" + "a" * (auth.MAX_PASSWORD_LENGTH - 2)
+    assert len(too_long) == auth.MAX_PASSWORD_LENGTH + 1
+
+    app = make_app(local_dir, host="0.0.0.0")
+    for _ in range(auth.MAX_AUTH_ATTEMPTS):
+        resp = send(app, "POST", "/login", ip="203.0.113.42", body={"username": "owner", "password": too_long})
+        assert resp.status == 401
+    assert send(app, "POST", "/login", ip="203.0.113.42", body={"username": "owner", "password": PASSWORD}).status == 429
+    assert calls == []
+
+
+def test_oversized_password_rejected_by_setup_and_settings_model(config_dir):
+    max_ok = "A1!" + "a" * (auth.MAX_PASSWORD_LENGTH - 3)
+    assert auth.SecuritySettingsRequest(username="alice", password=max_ok).password == max_ok
+
+    too_long = "A1!" + "a" * (auth.MAX_PASSWORD_LENGTH - 2)
+    with pytest.raises(ValidationError):
+        auth.SecuritySettingsRequest(username="alice", password=too_long)
+
+    token = "desktop-tok-maxlen"
+    app = make_app(config_dir, desktop_setup_token=token)
+    resp = send(app, "POST", "/auth/setup", body={"setup_token": token, "username": "alice", "password": too_long})
+    assert resp.status == 400 and resp.json()["success"] is False
+
+
+def test_auth_store_get_skips_error_log_during_pending_desktop_setup(config_dir, caplog, monkeypatch):
+    monkeypatch.setattr(auth, "logger", logging.getLogger("test.auth_store"))
+    settings_path = config_dir / "qbm_settings.yml"
+    settings_path.write_text("schedule:\n  type: interval\n  value: 60\n", encoding="utf-8")
+
+    token = "desktop-tok-schedule"
+    store = auth.AuthStore(settings_path, desktop_setup_token=token)
+    with caplog.at_level(logging.DEBUG, logger="test.auth_store"):
+        assert store.get() is None
+        assert send(make_app(config_dir, desktop_setup_token=token), "GET", "/login").status == 200
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+    caplog.clear()
+    settings_path.write_text("authentication: [unclosed", encoding="utf-8")
+    corrupt_store = auth.AuthStore(settings_path, desktop_setup_token="desktop-tok-corrupt")
+    with caplog.at_level(logging.DEBUG, logger="test.auth_store"):
+        assert corrupt_store.get() is None
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert send(make_app(config_dir, desktop_setup_token="desktop-tok-corrupt"), "GET", "/api/configs/config.yml").status == 503

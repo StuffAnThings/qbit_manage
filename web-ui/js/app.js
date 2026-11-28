@@ -116,8 +116,10 @@ class QbitManageApp {
 
             // Update the API instance with the base URL
             if (config.baseUrl) {
-                const baseUrl = config.baseUrl.startsWith('/') ? config.baseUrl : '/' + config.baseUrl;
-                this.api.setBaseUrl(baseUrl);
+                const normalizedBase = config.baseUrl.replace(/\/+$/, '').replace(/^([^/])/, '/$1');
+                if (normalizedBase) {
+                    this.api.setBaseUrl(normalizedBase);
+                }
             }
         } catch (error) {
             console.error('Failed to fetch app configuration:', error);
@@ -1059,7 +1061,11 @@ class QbitManageApp {
     handleKeyboardShortcuts(e) {
         if (e.ctrlKey && e.key === 's') {
             e.preventDefault();
-            this.saveConfig();
+            if (this.currentSection === 'security') {
+                this.saveSecuritySettings();
+            } else {
+                this.saveConfig();
+            }
         }
         if (e.ctrlKey && e.key === 'r') {
             e.preventDefault();

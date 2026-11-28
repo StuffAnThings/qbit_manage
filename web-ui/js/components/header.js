@@ -169,7 +169,7 @@ class HeaderComponent {
     }
 
     async handleLogout() {
-        const base = window.app?.api?.baseUrl || '';
+        const base = (window.app?.api?.baseUrl || '').replace(/\/+$/, '');
         try {
             const response = await fetch(`${base}/logout`, {
                 method: 'POST',

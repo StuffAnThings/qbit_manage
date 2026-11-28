@@ -443,7 +443,9 @@ export class SecurityComponent {
             this.bindEvents();
             return response;
         } catch (error) {
-            showToast(error.message || 'Failed to save security settings', 'error');
+            if (!error?.data?.redirect) {
+                showToast(error.message || 'Failed to save security settings', 'error');
+            }
             return null;
         }
     }
@@ -485,7 +487,9 @@ export class SecurityComponent {
             this.render();
             this.bindEvents();
         } catch (error) {
-            showToast(error.message || 'Failed to generate API key', 'error');
+            if (!error?.data?.redirect) {
+                showToast(error.message || 'Failed to generate API key', 'error');
+            }
         }
     }
 
@@ -501,7 +505,9 @@ export class SecurityComponent {
             this.render();
             this.bindEvents();
         } catch (error) {
-            showToast(error.message || 'Failed to clear API key', 'error');
+            if (!error?.data?.redirect) {
+                showToast(error.message || 'Failed to clear API key', 'error');
+            }
         }
     }
 }

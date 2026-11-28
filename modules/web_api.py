@@ -316,6 +316,12 @@ async def process_queue_periodically(web_api: WebAPI) -> None:
         raise
 
 
+def _normalize_base_url(base_url: Optional[str]) -> str:
+    """Normalize base_url to '' (root) or '/<path>' without trailing slashes."""
+    cleaned = (base_url or "").strip().strip("/")
+    return f"/{cleaned}" if cleaned else ""
+
+
 @dataclass(frozen=True)
 class WebAPI:
     """Web API handler for qBittorrent-Manage."""
@@ -332,10 +338,8 @@ class WebAPI:
 
     def __post_init__(self) -> None:
         """Initialize routes and events."""
-        # Initialize FastAPI app with root_path if base_url is provided
-        base_url = self.args.get("base_url", "")
-        if base_url and not base_url.startswith("/"):
-            base_url = "/" + base_url
+        # Initialize FastAPI app with normalized base_url
+        base_url = self._base_url()
 
         # Create lifespan context manager for startup/shutdown events
         @asynccontextmanager
@@ -747,7 +751,7 @@ class WebAPI:
 
     async def get_base_url(self) -> dict:
         """Get the configured base URL for the web UI."""
-        return {"baseUrl": self.args.get("base_url", "")}
+        return {"baseUrl": self._base_url()}
 
     async def _execute_command(self, request: CommandRequest) -> dict:
         """Execute the actual command implementation."""
@@ -1492,7 +1496,7 @@ class WebAPI:
         if not self._backup_pattern(config_path).match(request.restored_from):
             raise HTTPException(status_code=400, detail=f"restored_from is not a backup of {config_path.name}")
         data = YAML(str(self._backup_file(request.restored_from))).data
-        if not isinstance(data, dict):
+        if not data or not isinstance(data, dict):
             raise HTTPException(status_code=400, detail="The restored backup is empty; enter the secrets again")
         return self._preserve_env_syntax(data)
 
@@ -1877,10 +1881,7 @@ class WebAPI:
     # Authentication methods
 
     def _base_url(self) -> str:
-        base_url = self.args.get("base_url", "")
-        if base_url and not base_url.startswith("/"):
-            return "/" + base_url
-        return base_url
+        return _normalize_base_url(self.args.get("base_url", ""))
 
     async def get_security_settings(self, req: Request) -> dict:
         """Current security settings without secrets."""
@@ -2015,8 +2016,8 @@ class WebAPI:
                 updated.oidc_claim_first_login = False
             if request.oidc_client_secret:
                 updated.oidc_client_secret = request.oidc_client_secret
-            elif link_result_id:
-                pending = await peek_oidc_link_result(link_result_id)
+            else:
+                pending = await peek_oidc_link_result(link_result_id) if link_result_id else None
                 if (
                     pending
                     and pending[0].oidc_metadata_url == updated.oidc_metadata_url
@@ -2025,6 +2026,10 @@ class WebAPI:
                 ):
                     updated.oidc_client_secret = pending[0].oidc_client_secret
                     used_link_secret = True
+                else:
+                    updated.oidc_client_secret = resolve_oidc_client_secret(
+                        "", updated.oidc_metadata_url, updated.oidc_client_id, settings
+                    )
             if request.username:
                 updated.username = request.username
             AuthSettings.model_validate(updated.model_dump())

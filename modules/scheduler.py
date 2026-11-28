@@ -138,45 +138,48 @@ class Scheduler:
     def _migrate_legacy_schedule_file(self, suppress_logging: bool = False) -> bool:
         """Migrate legacy schedule.yml to new qbm_settings.yml format."""
         try:
-            # Read legacy file
-            yaml_loader = YAML(str(self.legacy_schedule_file))
-            legacy_data = yaml_loader.data
+            with util.settings_lock(self.settings_file):
+                # Read legacy file
+                yaml_loader = YAML(str(self.legacy_schedule_file))
+                legacy_data = yaml_loader.data
 
-            if legacy_data and isinstance(legacy_data, dict):
-                # Create new structure with schedule as root key
-                new_data = {
-                    "schedule": {
-                        "type": legacy_data.get("type"),
-                        "value": legacy_data.get("value"),
-                        "disabled": legacy_data.get("disabled", False),
-                        "updated_at": legacy_data.get("updated_at", datetime.now().isoformat()),
-                        # Remove version field from new structure
-                    }
-                }
+                if legacy_data and isinstance(legacy_data, dict):
+                    existing_data = {}
+                    if self.settings_file.exists():
+                        existing_data = YAML(str(self.settings_file)).data or {}
 
-                # Write new settings file
-                # mkstemp creates the file 0600, so the settings are never readable by others, even briefly
-                fd, tmp_path = tempfile.mkstemp(dir=self.settings_file.parent, prefix=".qbm_settings.", suffix=".tmp")
-                os.close(fd)
-                try:
-                    yaml_writer = YAML(input_data="")
-                    yaml_writer.data = new_data
-                    yaml_writer.path = tmp_path
-                    yaml_writer.save()
-                    os.replace(tmp_path, self.settings_file)
-                except BaseException:
-                    os.unlink(tmp_path)
-                    raise
+                    if "schedule" not in existing_data:
+                        existing_data["schedule"] = {
+                            "type": legacy_data.get("type"),
+                            "value": legacy_data.get("value"),
+                            "disabled": legacy_data.get("disabled", False),
+                            "updated_at": legacy_data.get("updated_at", datetime.now().isoformat()),
+                            # Remove version field from new structure
+                        }
 
-                # Remove legacy file
-                self.legacy_schedule_file.unlink()
+                        # Write new settings file
+                        # mkstemp creates the file 0600, so the settings are never readable by others, even briefly
+                        fd, tmp_path = tempfile.mkstemp(dir=self.settings_file.parent, prefix=".qbm_settings.", suffix=".tmp")
+                        os.close(fd)
+                        try:
+                            yaml_writer = YAML(input_data="")
+                            yaml_writer.data = existing_data
+                            yaml_writer.path = tmp_path
+                            yaml_writer.save()
+                            os.replace(tmp_path, self.settings_file)
+                        except BaseException:
+                            os.unlink(tmp_path)
+                            raise
 
-                if not suppress_logging:
-                    logger.info("Migrated legacy schedule.yml to qbm_settings.yml")
-                return True
-            else:
-                logger.warning("Invalid legacy schedule.yml structure, skipping migration")
-                return False
+                    # Remove legacy file
+                    self.legacy_schedule_file.unlink(missing_ok=True)
+
+                    if not suppress_logging:
+                        logger.info("Migrated legacy schedule.yml to qbm_settings.yml")
+                    return True
+                else:
+                    logger.warning("Invalid legacy schedule.yml structure, skipping migration")
+                    return False
         except Exception as e:
             logger.error(f"Error migrating legacy schedule.yml: {e}")
             return False
