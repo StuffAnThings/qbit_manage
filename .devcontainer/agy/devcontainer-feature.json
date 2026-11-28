@@ -1,0 +1,9 @@
+{
+    "id": "agy",
+    "version": "1.0.0",
+    "name": "Antigravity CLI",
+    "description": "Installs the Google Antigravity CLI (agy).",
+    "installsAfter": [
+        "ghcr.io/devcontainers/features/common-utils"
+    ]
+}
