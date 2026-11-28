@@ -16,7 +16,8 @@ Trigger the **Release PR** workflow from the GitHub Actions UI:
 
 1. Go to **Actions → Release PR → Run workflow**.
 2. Choose `version_bump_type` (patch / minor / major; default: patch).
-3. Optionally supply `release_notes_override` to replace auto-generated notes.
+3. Optionally supply `version_override` (e.g. `5.0.0`) to release an exact version instead of computing it from `VERSION`.
+   To customize the release notes, edit the draft GitHub release after this workflow creates it.
 
 The workflow:
 - Checks out `develop`, reads `VERSION` (e.g. `4.7.2-develop5`), strips the
@@ -42,8 +43,8 @@ The workflow:
 ### Step 2 — Operator Review and Merge
 
 The operator:
-1. Reviews the release PR, checks the draft release notes, and optionally downloads
-   and tests the binaries attached to the draft GitHub release.
+1. Reviews the release PR, checks (and optionally edits) the draft GitHub release
+   notes, and optionally downloads and tests the attached binaries.
 2. Verifies all CI checks are green on the PR.
 3. Merges `release/v<NEW>` to `master`. **Use `Rebase and merge`** (not
    squash) so the individual Conventional Commit messages (`feat:`,
@@ -204,6 +205,8 @@ branch (`develop` is not modified during this step):
 - `minor`/`major` intentionally discard the guessed patch and reset lower
   segments — e.g. develop at `4.7.3-develop5` → `minor` release `4.8.0`,
   `major` release `5.0.0`.
+- `version_override` (optional `X.Y.Z` string) bypasses `version_bump_type`
+  and uses that exact version (useful for resetting or skipping a version).
 
 ---
 
