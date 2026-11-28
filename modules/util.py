@@ -1486,6 +1486,23 @@ class GracefulKiller:
         self.kill_now = True
 
 
+def monitor_web_process(web_process, is_desktop_app: bool, exit_logged: bool, log) -> tuple[bool, bool]:
+    """Check whether the web server child process exited unexpectedly.
+
+    Returns ``(should_exit, exit_logged)`` where ``should_exit`` is True when
+    running inside the desktop shell and the parent process must exit.
+    """
+    if web_process is None or web_process.is_alive():
+        return False, exit_logged
+    if not exit_logged:
+        log.critical(f"Web server process exited unexpectedly (exit code: {web_process.exitcode})")
+        exit_logged = True
+    if is_desktop_app:
+        web_process.join()
+        return True, exit_logged
+    return False, exit_logged
+
+
 def human_readable_size(size, decimal_places=3):
     """Convert bytes to human readable size"""
     for unit in ["B", "KiB", "MiB", "GiB", "TiB"]:

@@ -809,6 +809,11 @@ def main():
             from modules.auth import ensure_credentials
 
             start_web_server = ensure_credentials(Path(args["config_dir"]) / "qbm_settings.yml", os.environ)
+            if not start_web_server and os.getenv("QBT_DESKTOP_APP", "").lower() == "true":
+                logger.critical("Desktop web server cannot start without valid authentication settings")
+                scheduler.stop()
+                logger.remove_main_handler()
+                sys.exit(1)
         else:
             from modules.auth import web_server_off_notice
 
@@ -945,7 +950,17 @@ def main():
                     run_scheduled_mode("interval", sch, "environment", already_configured=False)
 
             # Simple loop to handle scheduler updates from web API and keep the process alive
+            is_desktop_app = os.getenv("QBT_DESKTOP_APP", "").lower() == "true"
+            web_process_exit_logged = False
             while not killer.kill_now:
+                should_exit, web_process_exit_logged = util.monitor_web_process(
+                    web_process, is_desktop_app, web_process_exit_logged, logger
+                )
+                if should_exit:
+                    scheduler.stop()
+                    logger.remove_main_handler()
+                    sys.exit(1)
+
                 # Check for scheduler updates from web API
                 if not scheduler_update_queue.empty():
                     try:
@@ -981,8 +996,12 @@ def main():
                     {"scheduler_alive": scheduler.is_alive(), "scheduler_heartbeat": datetime.now().isoformat()}
                 )
 
-                # Sleep for a reasonable interval
-                time.sleep(30)
+                for _ in range(30):
+                    if killer.kill_now or (
+                        web_process is not None and not web_process.is_alive() and (is_desktop_app or not web_process_exit_logged)
+                    ):
+                        break
+                    time.sleep(1)
 
             # Stop the scheduler gracefully
             scheduler.stop()
