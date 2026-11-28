@@ -2435,7 +2435,10 @@ def test_desktop_setup_lifecycle_and_security(config_dir):
         "/auth/setup",
         body={"setup_token": token, "username": "alice", "password": "weak"},
     )
-    assert weak.status == 400 and "weak" not in weak.text
+    assert weak.status == 400
+    weak_msg = weak.json()["message"].lower()
+    assert "weak" not in weak.text.lower()
+    assert "pydantic" not in weak_msg and "validation error" not in weak_msg and "traceback" not in weak_msg
 
     ok = send(
         app,

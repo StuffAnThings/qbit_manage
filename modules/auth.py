@@ -1216,7 +1216,17 @@ def build_auth_router(store: AuthStore, base_url: str) -> APIRouter:
         try:
             SecuritySettingsRequest(username=username, password=password)
         except ValidationError as e:
-            return JSONResponse({"success": False, "message": _clean_error(e)}, status_code=400)
+            logger.warning(f"Desktop setup validation rejected: {clean_for_log(_clean_error(e))}")
+            return JSONResponse(
+                {
+                    "success": False,
+                    "message": (
+                        "Username must be 3-50 letters, numbers, underscores, or hyphens, and password must be "
+                        "at least 8 characters with 3 of: uppercase, lowercase, number, special (!@#$%^&*)."
+                    ),
+                },
+                status_code=400,
+            )
         hashed = await hash_password_async(password)
         outcome = await run_in_threadpool(store.complete_setup, token, username, hashed)
         if outcome == "forbidden":
