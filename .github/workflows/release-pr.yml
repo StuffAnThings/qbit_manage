@@ -18,17 +18,18 @@ on:
   workflow_dispatch:
     inputs:
       version_bump_type:
-        description: 'Version bump type'
-        required: true
+        description: 'Version bump type (ignored when version_override is set)'
+        required: false
         default: patch
         type: choice
         options:
           - patch
           - minor
           - major
-      release_notes_override:
-        description: 'Override release notes (leave blank to auto-generate from git log)'
+      version_override:
+        description: 'Override release version (e.g. 5.0.0; leave blank to compute from VERSION)'
         required: false
+        default: ''
         type: string
 
 concurrency:
@@ -65,43 +66,60 @@ jobs:
 
       - name: Compute new version + release branch name
         id: compute
+        env:
+          VERSION_BUMP_TYPE: ${{ inputs.version_bump_type }}
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
         run: |
-          raw=$(cat VERSION)
+          set -euo pipefail
+          raw=$(tr -d '[:space:]' < VERSION)
           echo "Raw VERSION: $raw"
 
-          # Validate the VERSION file matches the expected X.Y.Z(-developN)? shape
-          # before we strip + arithmetic. Without this, a malformed file (empty
-          # segments, extra text) would silently compute the wrong next version.
-          if ! [[ "$raw" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-develop[0-9]+)?$ ]]; then
-            echo "::error::VERSION file does not match X.Y.Z or X.Y.Z-developN: '$raw'"
-            exit 1
+          override="${VERSION_OVERRIDE#"${VERSION_OVERRIDE%%[![:space:]]*}"}"
+          override="${override%"${override##*[![:space:]]}"}"
+          override="${override#[vV]}"
+
+          if [[ -n "$override" ]]; then
+            if ! [[ "$override" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::version_override must match X.Y.Z (SemVer without pre-release suffix or leading zeros): '$override'"
+              exit 1
+            fi
+            NEW_VERSION="$override"
+            echo "Using version_override: $NEW_VERSION"
+          else
+            # Validate the VERSION file matches the expected X.Y.Z(-developN)? shape
+            # before we strip + arithmetic. Without this, a malformed file (empty
+            # segments, extra text) would silently compute the wrong next version.
+            if ! [[ "$raw" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-develop[0-9]+)?$ ]]; then
+              echo "::error::VERSION file does not match X.Y.Z or X.Y.Z-developN: '$raw'"
+              exit 1
+            fi
+
+            # Strip the -developN suffix to get the base version
+            base="${raw%-develop*}"
+            echo "Base version: $base"
+
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$base"
+
+            # develop's VERSION already carries a pre-guessed next-patch base
+            # (update-develop-branch.yml bumps PATCH+1 after every master push,
+            # so develop's version always has higher SemVer precedence than the
+            # last release). A "patch" release publishes that guessed base
+            # as-is; incrementing it again here would skip a version number
+            # (e.g. develop at 4.11.1-developN publishing 4.11.2, with
+            # v4.11.1 never released). "minor"/"major" intentionally discard
+            # the guessed patch and reset lower segments.
+            case "$VERSION_BUMP_TYPE" in
+              major)
+                NEW_VERSION="$((MAJOR + 1)).0.0"
+                ;;
+              minor)
+                NEW_VERSION="${MAJOR}.$((MINOR + 1)).0"
+                ;;
+              patch|*)
+                NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+                ;;
+            esac
           fi
-
-          # Strip the -developN suffix to get the base version
-          base="${raw%-develop*}"
-          echo "Base version: $base"
-
-          IFS='.' read -r MAJOR MINOR PATCH <<< "$base"
-
-          # develop's VERSION already carries a pre-guessed next-patch base
-          # (update-develop-branch.yml bumps PATCH+1 after every master push,
-          # so develop's version always has higher SemVer precedence than the
-          # last release). A "patch" release publishes that guessed base
-          # as-is; incrementing it again here would skip a version number
-          # (e.g. develop at 4.11.1-developN publishing 4.11.2, with
-          # v4.11.1 never released). "minor"/"major" intentionally discard
-          # the guessed patch and reset lower segments.
-          case "${{ inputs.version_bump_type }}" in
-            major)
-              NEW_VERSION="$((MAJOR + 1)).0.0"
-              ;;
-            minor)
-              NEW_VERSION="${MAJOR}.$((MINOR + 1)).0"
-              ;;
-            patch|*)
-              NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
-              ;;
-          esac
 
           RELEASE_BRANCH="release/v${NEW_VERSION}"
 
@@ -119,11 +137,20 @@ jobs:
 
       - name: Create release branch as snapshot of develop
         run: |
+          set -euo pipefail
           BRANCH="${{ steps.compute.outputs.release_branch }}"
+          TAG="v${{ steps.compute.outputs.new_version }}"
 
-          # Refuse to clobber an existing release branch — surfaces stale state early
-          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+          # Refuse to clobber an existing release branch or tag — surfaces stale state early
+          existing_branch=$(git ls-remote --heads origin "$BRANCH")
+          if [[ -n "$existing_branch" ]]; then
             echo "::error::Release branch '$BRANCH' already exists on remote. Delete it first or pick a different version."
+            exit 1
+          fi
+
+          existing_tag=$(git ls-remote --tags origin "refs/tags/$TAG")
+          if [[ -n "$existing_tag" ]]; then
+            echo "::error::Tag '$TAG' already exists on remote. Pick a different version."
             exit 1
           fi
 
@@ -140,7 +167,7 @@ jobs:
           BRANCH="${{ steps.compute.outputs.release_branch }}"
           git add VERSION
           git diff --cached --quiet && echo "No VERSION change to commit" || \
-            git commit -m "chore(release): bump VERSION to ${{ steps.compute.outputs.new_version }} [skip ci]"
+            git commit -m "chore(release): bump VERSION to ${{ steps.compute.outputs.new_version }}"
           git push origin "$BRANCH"
 
   # ─────────────────────────────────────────────────────────────────────────────
@@ -168,7 +195,6 @@ jobs:
         uses: ./.github/actions/release-notes
         with:
           new-version: ${{ needs.prepare-release-branch.outputs.new_version }}
-          override: ${{ inputs.release_notes_override }}
           outfile: /tmp/release_notes.md
 
       - name: Append branch-cleanup footer
@@ -258,7 +284,6 @@ jobs:
         uses: ./.github/actions/release-notes
         with:
           new-version: ${{ needs.prepare-release-branch.outputs.new_version }}
-          override: ${{ inputs.release_notes_override }}
           outfile: /tmp/draft_release_notes.md
 
       - name: Download prepared release assets

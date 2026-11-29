@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 import requests
 import ruamel.yaml
+from filelock import FileLock
 from pytimeparse2 import parse
 
 
@@ -38,6 +39,8 @@ class LoggerProxy:
         # If MyLogger is set, delegate to it; otherwise, fallback to std logging.
         if self._logger is not None:
             return getattr(self._logger, name)
+        if name == "secret":  # nothing to mask before MyLogger exists
+            return lambda *_args, **_kwargs: None
         fallback = logging.getLogger("qBit Manage")
         return getattr(fallback, name)
 
@@ -1414,7 +1417,7 @@ def get_root_files(root_dir, remote_dir, exclude_dir=None):
 
 def load_json(file):
     """Load json file if exists"""
-    path = truncate_filename(file)
+    path = json_file_path(file)
     if not os.path.isfile(path):
         return {}
     with open(path, encoding="utf-8") as fh:
@@ -1445,19 +1448,20 @@ def truncate_filename(filename, max_length=255, offset=0):
     return truncated_filename
 
 
+def json_file_path(dest):
+    """Return dest with its filename (not the whole path) truncated to 255 characters, keeping the extension."""
+    directory, filename = os.path.split(dest)
+    return os.path.join(directory, truncate_filename(filename))
+
+
 def save_json(torrent_json, dest):
     """Save json file to destination, truncating filename if necessary."""
-    max_filename_length = 255  # Typical maximum filename length on many filesystems
-    directory, filename = os.path.split(dest)
-    filename, ext = os.path.splitext(filename)
-
-    if len(filename) > (max_filename_length - len(ext)):
-        truncated_filename = truncate_filename(filename, max_filename_length)
-        dest = os.path.join(directory, truncated_filename)
-        logger.warning(f"Filename too long, truncated to: {dest}")
+    path = json_file_path(dest)
+    if path != dest:
+        logger.warning(f"Filename too long, truncated to: {path}")
 
     try:
-        with open(dest, "w", encoding="utf-8") as file:
+        with open(path, "w", encoding="utf-8") as file:
             json.dump(torrent_json, file, ensure_ascii=False, indent=4)
     except FileNotFoundError as e:
         logger.error(f"Failed to save JSON file: {e.filename} - {e.strerror}.")
@@ -1480,6 +1484,23 @@ class GracefulKiller:
     def exit_gracefully(self, *args):
         """Set kill_now to True to exit gracefully."""
         self.kill_now = True
+
+
+def monitor_web_process(web_process, is_desktop_app: bool, exit_logged: bool, log) -> tuple[bool, bool]:
+    """Check whether the web server child process exited unexpectedly.
+
+    Returns ``(should_exit, exit_logged)`` where ``should_exit`` is True when
+    running inside the desktop shell and the parent process must exit.
+    """
+    if web_process is None or web_process.is_alive():
+        return False, exit_logged
+    if not exit_logged:
+        log.critical(f"Web server process exited unexpectedly (exit code: {web_process.exitcode})")
+        exit_logged = True
+    if is_desktop_app:
+        web_process.join()
+        return True, exit_logged
+    return False, exit_logged
 
 
 def human_readable_size(size, decimal_places=3):
@@ -1757,6 +1778,14 @@ class EnvStr(str):
         return super().__repr__()
 
 
+RESERVED_FILES = {"qbm_settings.yml", "schedule.yml"}
+
+
+def settings_lock(settings_path) -> FileLock:
+    """Cross-process lock for read-modify-write of qbm_settings.yml (the scheduler and the web server both write it)."""
+    return FileLock(f"{os.path.abspath(settings_path)}.lock", timeout=10)
+
+
 def get_matching_config_files(config_pattern: str, default_dir: str, use_config_dir_mode: bool = False) -> list:
     """Get list of config files matching a pattern.
 
@@ -1805,7 +1834,11 @@ def get_matching_config_files(config_pattern: str, default_dir: str, use_config_
                 raise Failed(f"Config Error: Unable to find config file '{config_pattern}' in '{search_dir}'")
         else:
             # For patterns, use glob matching
-            glob_configs = glob.glob(os.path.join(search_dir, config_pattern))
+            glob_configs = [
+                x
+                for x in glob.glob(os.path.join(search_dir, config_pattern))
+                if os.path.basename(x).casefold() not in RESERVED_FILES
+            ]
             if glob_configs:
                 # Return just the filenames without paths
                 return [os.path.basename(x) for x in glob_configs]

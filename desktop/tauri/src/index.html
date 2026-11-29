@@ -34,13 +34,16 @@
             display: flex;
             justify-content: center;
             align-items: center;
-            height: 100vh;
+            min-height: 100vh;
             color: var(--text-primary);
             transition: background-color 0.25s ease-in-out, color 0.25s ease-in-out;
         }
         .container {
             text-align: center;
             padding: 2rem;
+            max-width: 640px;
+            width: 100%;
+            box-sizing: border-box;
         }
         .logo {
             width: 120px;
@@ -72,14 +75,85 @@
             animation: spin 1s linear infinite;
             margin: 1rem auto;
         }
+        .spinner.hidden,
+        .hidden {
+            display: none;
+        }
         @keyframes spin {
             0% { transform: rotate(0deg); }
             100% { transform: rotate(360deg); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .spinner {
+                animation: none;
+            }
         }
         .status {
             margin-top: 1rem;
             color: var(--text-secondary);
             font-size: 0.875rem;
+            word-break: break-word;
+            overflow-wrap: anywhere;
+        }
+        .error-box {
+            margin-top: 1.5rem;
+            padding: 1rem 1.25rem;
+            background-color: var(--bg-secondary);
+            border: 1px solid rgba(239, 68, 68, 0.45);
+            border-radius: 8px;
+            text-align: left;
+        }
+        .error-title {
+            margin: 0 0 0.5rem;
+            font-size: 0.95rem;
+            font-weight: 600;
+            color: #ef4444;
+        }
+        .error-message {
+            margin: 0;
+            font-size: 0.875rem;
+            color: var(--text-primary);
+            word-break: break-word;
+            overflow-wrap: anywhere;
+        }
+        .error-details {
+            margin: 0.75rem 0 0;
+            padding: 0.75rem;
+            max-height: 180px;
+            overflow-y: auto;
+            overflow-x: hidden;
+            background-color: var(--bg-primary);
+            border-radius: 6px;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 0.75rem;
+            line-height: 1.4;
+            color: var(--text-secondary);
+            white-space: pre-wrap;
+            word-break: break-word;
+            overflow-wrap: anywhere;
+        }
+        .error-actions {
+            margin-top: 1rem;
+            display: flex;
+            justify-content: flex-end;
+        }
+        .retry-btn {
+            padding: 0.5rem 1rem;
+            border: none;
+            border-radius: 6px;
+            background-color: var(--primary-color);
+            color: #ffffff;
+            font-size: 0.875rem;
+            font-weight: 500;
+            cursor: pointer;
+        }
+        .retry-btn:focus-visible {
+            outline: 2px solid var(--primary-color);
+            outline-offset: 2px;
+        }
+        .retry-btn:disabled {
+            opacity: 0.6;
+            cursor: default;
         }
     </style>
 </head>
@@ -89,13 +163,86 @@
             <img src="qbm_logo.png" alt="qBit Manage Logo" />
         </div>
         <h1>qBit Manage</h1>
-        <div class="spinner"></div>
-        <div class="status" id="status">Starting server...</div>
+        <div class="spinner" id="spinner" aria-hidden="true"></div>
+        <div class="status" id="status" role="status" aria-live="polite">Starting server...</div>
+        <div class="error-box hidden" id="error-box" role="alert">
+            <p class="error-title">Unable to start qBit Manage</p>
+            <p class="error-message" id="error-message"></p>
+            <pre class="error-details hidden" id="error-details"></pre>
+            <div class="error-actions">
+                <button type="button" class="retry-btn" id="retry-btn">Retry</button>
+            </div>
+        </div>
     </div>
 
     <script>
         // This will be replaced by the Rust backend when the server is ready
         console.log('qBit Manage loading...');
+
+        const statusMessages = [
+            'Starting server...',
+            'Initializing qbit_manage...',
+            'Almost ready...'
+        ];
+        let currentStatus = 0;
+        let customStatusActive = false;
+        let statusTimer = null;
+
+        const spinnerEl = document.getElementById('spinner');
+        const statusEl = document.getElementById('status');
+        const errorBoxEl = document.getElementById('error-box');
+        const errorMessageEl = document.getElementById('error-message');
+        const errorDetailsEl = document.getElementById('error-details');
+        const retryBtnEl = document.getElementById('retry-btn');
+
+        function startStatusTimer() {
+            if (statusTimer !== null) {
+                clearInterval(statusTimer);
+            }
+            statusTimer = setInterval(() => {
+                if (customStatusActive || !statusEl) return;
+                if (currentStatus < statusMessages.length - 1) {
+                    currentStatus++;
+                    statusEl.textContent = statusMessages[currentStatus];
+                }
+            }, 2000);
+        }
+
+        function setLoadingState() {
+            currentStatus = 0;
+            customStatusActive = false;
+            if (spinnerEl) spinnerEl.classList.remove('hidden');
+            if (statusEl) {
+                statusEl.classList.remove('hidden');
+                statusEl.textContent = statusMessages[0];
+            }
+            if (errorBoxEl) errorBoxEl.classList.add('hidden');
+            if (retryBtnEl) retryBtnEl.disabled = false;
+            startStatusTimer();
+        }
+
+        function setErrorState(message, details) {
+            if (statusTimer !== null) {
+                clearInterval(statusTimer);
+                statusTimer = null;
+            }
+            if (spinnerEl) spinnerEl.classList.add('hidden');
+            if (statusEl) statusEl.classList.add('hidden');
+            if (errorMessageEl) errorMessageEl.textContent = message || 'Server failed to start.';
+            if (errorDetailsEl) {
+                if (details && details.trim()) {
+                    errorDetailsEl.textContent = details.trim();
+                    errorDetailsEl.classList.remove('hidden');
+                } else {
+                    errorDetailsEl.textContent = '';
+                    errorDetailsEl.classList.add('hidden');
+                }
+            }
+            if (errorBoxEl) errorBoxEl.classList.remove('hidden');
+            if (retryBtnEl) retryBtnEl.disabled = false;
+        }
+
+        startStatusTimer();
 
         // Listen for server status updates
         if (window.__TAURI__) {
@@ -108,23 +255,47 @@
             listen('app-config', (event) => {
                 console.log('App config:', event.payload);
             });
+
+            listen('server-starting', () => {
+                setLoadingState();
+            });
+
+            listen('server-status', (event) => {
+                customStatusActive = true;
+                if (statusEl && event.payload) {
+                    statusEl.textContent = String(event.payload);
+                }
+            });
+
+            listen('server-error', (event) => {
+                const payload = event.payload || {};
+                setErrorState(payload.message, payload.details);
+            });
+
+            if (window.__TAURI__.core) {
+                window.__TAURI__.core.invoke('get_startup_state').then((state) => {
+                    if (!state) return;
+                    if (state.error) {
+                        setErrorState(state.error.message, state.error.details);
+                    } else if (state.status && statusEl) {
+                        customStatusActive = true;
+                        statusEl.textContent = String(state.status);
+                    }
+                }).catch(() => {});
+            }
         }
 
-        // Update status periodically
-        const statusMessages = [
-            'Starting server...',
-            'Initializing qbit_manage...',
-            'Almost ready...'
-        ];
-        let currentStatus = 0;
-
-        setInterval(() => {
-            const statusEl = document.getElementById('status');
-            if (statusEl && currentStatus < statusMessages.length - 1) {
-                currentStatus++;
-                statusEl.textContent = statusMessages[currentStatus];
-            }
-        }, 2000);
+        if (retryBtnEl) {
+            retryBtnEl.addEventListener('click', () => {
+                if (window.__TAURI__ && window.__TAURI__.core) {
+                    retryBtnEl.disabled = true;
+                    setLoadingState();
+                    window.__TAURI__.core.invoke('retry_start_server').catch((err) => {
+                        setErrorState('Failed to restart server.', String(err));
+                    });
+                }
+            });
+        }
     </script>
 </body>
 </html>

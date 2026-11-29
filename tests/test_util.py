@@ -20,9 +20,12 @@ from modules.util import guess_branch
 from modules.util import human_readable_size
 from modules.util import is_tag_in_torrent
 from modules.util import list_in_text
+from modules.util import load_json
+from modules.util import monitor_web_process
 from modules.util import parse_size_to_bytes
 from modules.util import parse_version
 from modules.util import path_replace
+from modules.util import save_json
 from modules.util import trunc_val
 
 
@@ -453,6 +456,30 @@ class TestPathReplace:
         assert "file.txt" in result
 
 
+# ── save_json / load_json ───────────────────────────────────────────────────
+
+
+class TestSaveLoadJson:
+    def test_long_filename_keeps_extension_and_round_trips(self, tmp_path):
+        """A filename over 255 characters is truncated to one path that both save and load use."""
+        dest = tmp_path / ("A" * 300 + ".json")
+        save_json({"torrent_name": "x"}, str(dest))
+        saved = list(tmp_path.iterdir())
+        assert len(saved) == 1
+        assert saved[0].suffix == ".json"
+        assert len(saved[0].name) == 255
+        assert load_json(str(dest)) == {"torrent_name": "x"}
+
+    def test_load_ignores_directory_length(self, tmp_path):
+        """Only the filename is limited, so a short name in a deep directory loads from where it was saved."""
+        deep_dir = tmp_path / ("d" * 200) / ("e" * 200)
+        deep_dir.mkdir(parents=True)
+        dest = deep_dir / "backup.json"
+        save_json({"torrent_name": "x"}, str(dest))
+        assert dest.is_file()
+        assert load_json(str(dest)) == {"torrent_name": "x"}
+
+
 # ── check.check_for_attribute ───────────────────────────────────────────────
 
 
@@ -546,3 +573,56 @@ class TestCheckForAttributeSubparentPreservesExisting:
         saved = config_file.read_text(encoding="utf-8")
         assert "tag: PassThePopcorn" in saved
         assert "OVERWRITTEN-DEFAULT" not in saved
+
+
+class _FakeWebProcess:
+    def __init__(self, alive: bool, exitcode: int | None = 1):
+        self._alive = alive
+        self.exitcode = exitcode
+        self.joined = False
+
+    def is_alive(self) -> bool:
+        return self._alive
+
+    def join(self) -> None:
+        self.joined = True
+
+
+class _CapturingLogger:
+    def __init__(self):
+        self.critical_messages = []
+
+    def critical(self, msg: str) -> None:
+        self.critical_messages.append(msg)
+
+
+class TestMonitorWebProcess:
+    def test_none_or_alive_process_does_not_exit(self):
+        log = _CapturingLogger()
+        assert monitor_web_process(None, True, False, log) == (False, False)
+        assert monitor_web_process(_FakeWebProcess(alive=True), True, False, log) == (False, False)
+        assert log.critical_messages == []
+
+    def test_dead_process_in_non_desktop_logs_once_without_exiting(self):
+        proc = _FakeWebProcess(alive=False, exitcode=1)
+        log = _CapturingLogger()
+
+        should_exit, logged = monitor_web_process(proc, False, False, log)
+        assert (should_exit, logged) == (False, True)
+        assert proc.joined is False
+        assert len(log.critical_messages) == 1
+        assert "exit code: 1" in log.critical_messages[0]
+
+        should_exit_again, logged_again = monitor_web_process(proc, False, logged, log)
+        assert (should_exit_again, logged_again) == (False, True)
+        assert len(log.critical_messages) == 1
+
+    def test_dead_process_in_desktop_joins_and_requests_exit(self):
+        proc = _FakeWebProcess(alive=False, exitcode=2)
+        log = _CapturingLogger()
+
+        should_exit, logged = monitor_web_process(proc, True, False, log)
+        assert (should_exit, logged) == (True, True)
+        assert proc.joined is True
+        assert len(log.critical_messages) == 1
+        assert "exit code: 2" in log.critical_messages[0]
