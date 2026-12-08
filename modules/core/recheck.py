@@ -37,7 +37,10 @@ class ReCheck:
             torrent_list = self.qbt.get_torrents(torrent_list_filter)
             if torrent_list:
                 for torrent in torrent_list:
-                    tracker = self.qbt.get_tags(self.qbt.get_tracker_urls(torrent.trackers))
+                    trackers = self.qbt.get_torrent_trackers(torrent)
+                    if trackers is None:
+                        continue
+                    tracker = self.qbt.get_tags(self.qbt.get_tracker_urls(trackers))
                     t_name = torrent.name
                     t_category = torrent.category
                     # Resume torrent if completed

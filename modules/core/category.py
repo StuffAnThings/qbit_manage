@@ -106,12 +106,18 @@ class Category:
         logger.debug(f"Category change command completed in {duration:.2f} seconds")
 
     def get_tracker_cat(self, torrent):
-        tracker = self.qbt.get_tags(self.qbt.get_tracker_urls(torrent.trackers))
+        trackers = self.qbt.get_torrent_trackers(torrent)
+        if trackers is None:
+            return None
+        tracker = self.qbt.get_tags(self.qbt.get_tracker_urls(trackers))
         return [tracker["cat"]] if tracker["cat"] else None
 
     def update_cat(self, torrent, new_cat, cat_change):
         """Update category based on the torrent information"""
-        tracker = self.qbt.get_tags(self.qbt.get_tracker_urls(torrent.trackers))
+        trackers = self.qbt.get_torrent_trackers(torrent)
+        if trackers is None:
+            return
+        tracker = self.qbt.get_tags(self.qbt.get_tracker_urls(trackers))
         t_name = torrent.name
         old_cat = torrent.category
         if not self.config.dry_run:

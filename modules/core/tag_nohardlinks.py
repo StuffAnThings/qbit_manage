@@ -100,7 +100,10 @@ class TagNoHardLinks:
         ignore_category_dir=False,
     ):
         """Helper method to process a single torrent for nohardlinks tagging."""
-        tracker = self.qbt.get_tags(self.qbt.get_tracker_urls(torrent.trackers))
+        trackers = self.qbt.get_torrent_trackers(torrent)
+        if trackers is None:
+            return False
+        tracker = self.qbt.get_tags(self.qbt.get_tracker_urls(trackers))
         has_nohardlinks = check_hardlinks.nohardlink(
             util.path_replace(torrent["content_path"], self.root_dir, self.remote_dir),
             self.config.notify,
