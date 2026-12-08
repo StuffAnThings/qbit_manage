@@ -64,12 +64,6 @@ class QbitAPIErrorHandler:
                 self.config.notify(f"qBittorrent login failed: {str(error)}", "Authentication Error", False)
             return True
 
-        elif isinstance(error, APIConnectionError):
-            logger.error(f"{error_msg} - Connection failed. Check qBittorrent server status.")
-            if self.config:
-                self.config.notify(f"qBittorrent connection failed: {str(error)}", "Connection Error", False)
-            return True
-
         elif isinstance(error, NotFound404Error):
             logger.warning(f"{error_msg} - Resource not found. This may be expected behavior.")
             if self.config:
@@ -135,6 +129,13 @@ class QbitAPIErrorHandler:
             logger.error(f"{error_msg} - HTTP error (status: {getattr(error, 'http_status_code', 'unknown')}).")
             if self.config:
                 self.config.notify(f"qBittorrent HTTP error: {str(error)}", "HTTP Error", False)
+            return True
+
+        # HTTP errors subclass APIConnectionError, so this has to come after them
+        elif isinstance(error, APIConnectionError):
+            logger.error(f"{error_msg} - Connection failed. Check qBittorrent server status.")
+            if self.config:
+                self.config.notify(f"qBittorrent connection failed: {str(error)}", "Connection Error", False)
             return True
 
         elif isinstance(error, APIError):
