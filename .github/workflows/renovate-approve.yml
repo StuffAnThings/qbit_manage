@@ -1,6 +1,6 @@
 name: Renovate Pull Request Approve
 
-on: pull_request_target
+on: pull_request
 
 concurrency:
   group: renovate-approve-${{ github.event.pull_request.number }}
@@ -13,10 +13,10 @@ jobs:
   renovate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Only act on Renovate's own PRs in the upstream repo.
+    # Only act on Renovate's own same-repo PRs in the upstream repo.
     # Fork guard: prevents forks that install Renovate from triggering
     # unintended auto-approvals or auto-merge.
-    if: ${{ github.repository == 'StuffAnThings/qbit_manage' && github.actor == 'renovate[bot]' }}
+    if: ${{ github.repository == 'StuffAnThings/qbit_manage' && github.actor == 'renovate[bot]' && github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       # Approve so the PR satisfies the required-review branch protection.
       # Auto-merge eligibility is controlled by Renovate via platformAutomerge
