@@ -11,6 +11,8 @@ import os
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from modules.core.remove_orphaned import find_orphaned_files
 from tests.factories import FakeConfig
 from tests.factories import FakeQbtManager
@@ -49,7 +51,7 @@ class TestGetFullPathOfTorrentFiles:
         assert paths[1] == "/data/torrents/completed/file2.txt"
 
     def test_incomplete_torrent_with_download_path(self):
-        """Incomplete torrent with download_path uses download_path."""
+        """Incomplete torrent with download_path is tracked under both paths."""
         file1 = SimpleNamespace(name="partial.txt")
         torrent = FakeTorrent(
             name="Tv.Series.S01E02-NOGRP",
@@ -64,9 +66,30 @@ class TestGetFullPathOfTorrentFiles:
 
         paths = ro.get_full_path_of_torrent_files(torrent)
 
-        # Should use download_path since state is incomplete
-        assert len(paths) == 1
-        assert paths[0] == "/tmp/incomplete/partial.txt"
+        assert sorted(paths) == ["/data/torrents/completed/partial.txt", "/tmp/incomplete/partial.txt"]
+
+    @pytest.mark.parametrize("state", ["missingFiles", "error", "moving", "checkingResumeData"])
+    def test_finished_torrent_in_non_complete_state_keeps_save_path_files(self, state):
+        """Data already in save_path must stay tracked while the state is not a complete one.
+
+        A torrent that finished and is now missingFiles, error, moving or
+        checkingResumeData can still have its files in save_path.
+        """
+        files = [SimpleNamespace(name="Album/01 - Track.flac"), SimpleNamespace(name="Album/02 - Track.flac")]
+        torrent = FakeTorrent(
+            name="Album",
+            hash="abc126",
+            state=state,
+            save_path="/data/torrents/music/",
+            download_path="/data/incomplete/music/",
+            files=files,
+        )
+        ro = make_remove_orphaned(_make_qbt(torrents=[torrent]))
+        on_disk = {"/data/torrents/music/Album/01 - Track.flac", "/data/torrents/music/Album/02 - Track.flac"}
+
+        tracked = set(ro.get_full_path_of_torrent_files(torrent))
+
+        assert find_orphaned_files(on_disk, tracked) == set()
 
     def test_incomplete_torrent_without_download_path(self):
         """Incomplete torrent without download_path falls back to save_path."""

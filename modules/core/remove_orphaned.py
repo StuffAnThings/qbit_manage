@@ -294,17 +294,19 @@ class RemoveOrphaned:
         return orphaned_parent_path
 
     def get_full_path_of_torrent_files(self, torrent):
-        """Get full paths for torrent files with improved path handling"""
-        # Use download_path for incomplete torrents so that files actively
-        # downloading to a separate directory are not incorrectly flagged as
-        # orphans.
+        """Get every full path a torrent's files can occupy.
+
+        A complete torrent is tracked under ``save_path``. A torrent that is not
+        complete can hold its files under ``download_path`` (still downloading),
+        under ``save_path`` (it finished earlier and is now ``missingFiles``,
+        ``error`` or ``checkingResumeData``), or under both while ``moving``. The
+        state does not say which, so both are tracked, and a file is orphaned
+        only when no torrent claims it under either.
+        """
+        base_paths = [torrent.save_path]
         if not torrent.state_enum.is_complete and torrent.get("download_path", ""):
-            base_path = torrent["download_path"]
-        else:
-            base_path = torrent.save_path
+            base_paths.append(torrent["download_path"])
 
-        # Use list comprehension for better performance with cross-platform
-        # path normalization
-        fullpath_torrent_files = [os.path.normpath(os.path.join(base_path, file.name)) for file in torrent.files]
-
-        return fullpath_torrent_files
+        # torrent.files is an API request per read
+        files = torrent.files
+        return [os.path.normpath(os.path.join(base_path, file.name)) for base_path in base_paths for file in files]
