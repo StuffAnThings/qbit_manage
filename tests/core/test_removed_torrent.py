@@ -63,11 +63,13 @@ def test_tags_skips_removed_torrent():
 def test_category_skips_removed_torrent():
     removed, kept = pair()
     qbt = manager([removed, kept])
-    qbt.get_category = lambda path: ["movies"]
+    # The save-path fallback notifies and edits the config, so the removed torrent must not reach it.
+    qbt.get_category = MagicMock(return_value=["movies"])
 
     make_category(qbt).category()
 
     assert_skipped_quietly(qbt, removed)
+    qbt.get_category.assert_called_once_with(kept.save_path)
     assert kept.category == "movies"
 
 
@@ -135,3 +137,15 @@ def test_untag_tracker_error_skips_removed_torrent():
 
     assert_skipped_quietly(qbt, removed)
     assert [name for name, _ in kept.calls] == ["remove_tags"]
+
+
+def test_tracker_issues_skips_removed_torrent(monkeypatch):
+    handler_logger = MagicMock()
+    monkeypatch.setattr("modules.qbit_error_handler.logger", handler_logger)
+    removed = make_removed_torrent(name="Removed", hash="hashremoved")
+    qbt = manager([removed])
+
+    make_remove_unregistered(qbt).process_torrent_issues()
+
+    assert_skipped_quietly(qbt, removed)
+    handler_logger.warning.assert_not_called()

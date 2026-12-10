@@ -194,16 +194,16 @@ class Qbt:
             status = None
             working_tracker = None
             issue = {"potential": False}
-            if (
-                torrent.auto_tmm is False
-                and settings["force_auto_tmm"]
-                and torrent.category != ""
-                and not self.config.dry_run
-                # check whether the torrent has a matching tag to ignore force_auto_tmm.
-                and not any(tag in torrent.tags for tag in self.config.settings.get("force_auto_tmm_ignore_tags", []))
-            ):
-                torrent.set_auto_management(True)
             try:
+                if (
+                    torrent.auto_tmm is False
+                    and settings["force_auto_tmm"]
+                    and torrent.category != ""
+                    and not self.config.dry_run
+                    # check whether the torrent has a matching tag to ignore force_auto_tmm.
+                    and not any(tag in torrent.tags for tag in self.config.settings.get("force_auto_tmm_ignore_tags", []))
+                ):
+                    torrent.set_auto_management(True)
                 torrent_name = torrent.name
                 torrent_hash = torrent.hash
                 torrent_is_complete = torrent.state_enum.is_complete

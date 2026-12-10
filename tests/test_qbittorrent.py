@@ -379,17 +379,19 @@ class TestGetTorrentInfo:
         assert hasattr(qbt, "torrentissue")
         assert isinstance(qbt.torrentissue, list)
 
-    @pytest.mark.parametrize("removed_read", ["trackers", "files"])
+    @pytest.mark.parametrize("removed_read", ["trackers", "files", "set_auto_management"])
     @patch("modules.qbittorrent.logger")
     def test_torrent_removed_during_run_is_skipped_without_error_notification(self, mock_logger, removed_read):
-        """A 404 on a per-torrent read drops that torrent quietly and keeps processing the rest."""
+        """A 404 on a per-torrent call drops that torrent quietly and keeps processing the rest."""
         removed = make_removed_torrent(removed_read, name="Removed", hash="hashremoved")
         kept = FakeTorrent(name="Kept", hash="hashkept")
+        if removed_read == "set_auto_management":
+            removed.category = "movies"
 
         qbt = MagicMock(spec=Qbt)
         qbt.config = MagicMock()
         qbt.config.settings = {
-            "force_auto_tmm": False,
+            "force_auto_tmm": removed_read == "set_auto_management",
             "force_auto_tmm_ignore_tags": [],
         }
         qbt.config.dry_run = False
