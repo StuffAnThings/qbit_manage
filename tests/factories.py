@@ -22,6 +22,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from qbittorrentapi import NotFound404Error
+
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "qbit_api"
 
 
@@ -259,6 +261,17 @@ class FakeTorrent:
         self._record("remove_trackers", urls=urls)
 
 
+def make_removed_torrent(removed_read="trackers", **kwargs):
+    """Build a FakeTorrent that qBittorrent no longer has: reading ``removed_read`` answers 404."""
+
+    def not_found(torrent):
+        raise NotFound404Error(f"Torrent hash(es): {torrent.hash}")
+
+    # The setter swallows the assignment FakeTorrent.__init__ makes.
+    removed_class = type("RemovedTorrent", (FakeTorrent,), {removed_read: property(not_found, lambda *_: None)})
+    return removed_class(**kwargs)
+
+
 class _FakeWebhooksFactory:
     """Minimal stand-in for webhooks_factory used by Category and TagNoHardLinks."""
 
@@ -401,6 +414,12 @@ class FakeQbtManager:
         if category is not None:
             result = [t for t in result if t.category == category]
         return result
+
+    def get_torrent_trackers(self, torrent):
+        # The production method, so core-module tests exercise the real 404 handling.
+        from modules.qbittorrent import Qbt
+
+        return Qbt.get_torrent_trackers(self, torrent)
 
     def get_tracker_urls(self, trackers):
         return tuple(t.url for t in trackers if t.url.startswith(("http", "udp", "ws")))

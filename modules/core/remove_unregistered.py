@@ -63,7 +63,10 @@ class RemoveUnregistered:
             t_name = torrent.name
             # Remove any error torrents Tags that are no longer unreachable.
             if self.tag_error in check_tags:
-                tracker = self.qbt.get_tags(self.qbt.get_tracker_urls(torrent.trackers))
+                trackers = self.qbt.get_torrent_trackers(torrent)
+                if trackers is None:
+                    continue
+                tracker = self.qbt.get_tags(self.qbt.get_tracker_urls(trackers))
                 self.stats_untagged += 1
                 body = []
                 body += logger.print_line(
@@ -147,12 +150,11 @@ class RemoveUnregistered:
             def process_single_torrent():
                 if self.filter_completed and not torrent.state_enum.is_complete:
                     return
-                if not torrent.trackers:
+                trackers = self.qbt.get_torrent_trackers(torrent)
+                if not trackers:
                     return
 
-                real_trackers = [
-                    trk for trk in torrent.trackers if trk.url.split(":")[0] in ["http", "https", "udp", "ws", "wss"]
-                ]
+                real_trackers = [trk for trk in trackers if trk.url.split(":")[0] in ["http", "https", "udp", "ws", "wss"]]
                 if not real_trackers:
                     return
 

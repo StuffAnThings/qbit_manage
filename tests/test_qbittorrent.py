@@ -24,6 +24,7 @@ from modules.qbittorrent import Qbt
 from modules.qbittorrent import recycle_backup_name
 from tests.factories import FakeTorrent
 from tests.factories import _Tracker
+from tests.factories import make_removed_torrent
 
 
 def make_qbt_config():
@@ -377,6 +378,35 @@ class TestGetTorrentInfo:
         # Check that torrentissue list was created
         assert hasattr(qbt, "torrentissue")
         assert isinstance(qbt.torrentissue, list)
+
+    @pytest.mark.parametrize("removed_read", ["trackers", "files", "set_auto_management"])
+    @patch("modules.qbittorrent.logger")
+    def test_torrent_removed_during_run_is_skipped_without_error_notification(self, mock_logger, removed_read):
+        """A 404 on a per-torrent call drops that torrent quietly and keeps processing the rest."""
+        removed = make_removed_torrent(removed_read, name="Removed", hash="hashremoved")
+        kept = FakeTorrent(name="Kept", hash="hashkept")
+        if removed_read == "set_auto_management":
+            removed.category = "movies"
+
+        qbt = MagicMock(spec=Qbt)
+        qbt.config = MagicMock()
+        qbt.config.settings = {
+            "force_auto_tmm": removed_read == "set_auto_management",
+            "force_auto_tmm_ignore_tags": [],
+        }
+        qbt.config.dry_run = False
+        qbt.config.notify = MagicMock()
+        qbt.torrent_list = [removed, kept]
+        qbt.torrentfiles = {}
+        qbt.add_torrent_files = MagicMock()
+
+        Qbt.get_torrent_info(qbt)
+
+        qbt.config.notify.assert_not_called()
+        mock_logger.warning.assert_not_called()
+        assert list(qbt.torrentinfo) == ["Kept"]
+        # later steps such as tag_update iterate torrent_list again
+        assert qbt.torrent_list == [kept]
 
 
 # ---- Cross-seed detection tests ----------------------------------------------

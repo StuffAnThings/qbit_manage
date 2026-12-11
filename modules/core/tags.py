@@ -31,7 +31,10 @@ class Tags:
         if self.hashes:
             torrent_list = self.qbt.get_torrents({"torrent_hashes": self.hashes})
         for torrent in torrent_list:
-            tracker = self.qbt.get_tags(self.qbt.get_tracker_urls(torrent.trackers))
+            trackers = self.qbt.get_torrent_trackers(torrent)
+            if trackers is None:
+                continue
+            tracker = self.qbt.get_tags(self.qbt.get_tracker_urls(trackers))
 
             # Remove stalled_tag if torrent is no longer stalled
             if (

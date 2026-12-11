@@ -8,6 +8,7 @@ from functools import cache
 from qbittorrentapi import APIConnectionError
 from qbittorrentapi import Client
 from qbittorrentapi import LoginFailed
+from qbittorrentapi import NotFound404Error
 from qbittorrentapi import TrackerStatus
 from qbittorrentapi import Version
 from ruamel.yaml import CommentedSeq
@@ -171,6 +172,7 @@ class Qbt:
         4: Tracker has been contacted, but it is not working (or doesn't send proper replies)
         is_complete = Returns the state of torrent
                     (Returns True if at least one of the torrent with the State is categorized as Complete.)
+        Torrents removed from qBittorrent while being read are skipped and dropped from self.torrent_list.
         """
         self.torrentinfo = {}
         self.torrentissue = []  # list of unregistered torrent objects
@@ -185,22 +187,23 @@ class Qbt:
                 self.config.loglevel,
             )
         logger.separator("Gathering Torrent Information", space=True, border=True)
+        removed_hashes = set()
         for torrent in self.torrent_list:
             is_complete = False
             msg = None
             status = None
             working_tracker = None
             issue = {"potential": False}
-            if (
-                torrent.auto_tmm is False
-                and settings["force_auto_tmm"]
-                and torrent.category != ""
-                and not self.config.dry_run
-                # check whether the torrent has a matching tag to ignore force_auto_tmm.
-                and not any(tag in torrent.tags for tag in self.config.settings.get("force_auto_tmm_ignore_tags", []))
-            ):
-                torrent.set_auto_management(True)
             try:
+                if (
+                    torrent.auto_tmm is False
+                    and settings["force_auto_tmm"]
+                    and torrent.category != ""
+                    and not self.config.dry_run
+                    # check whether the torrent has a matching tag to ignore force_auto_tmm.
+                    and not any(tag in torrent.tags for tag in self.config.settings.get("force_auto_tmm_ignore_tags", []))
+                ):
+                    torrent.set_auto_management(True)
                 torrent_name = torrent.name
                 torrent_hash = torrent.hash
                 torrent_is_complete = torrent.state_enum.is_complete
@@ -208,6 +211,10 @@ class Qbt:
                 category = torrent.category
                 torrent_trackers = torrent.trackers
                 self.add_torrent_files(torrent_hash, torrent.files, save_path)
+            except NotFound404Error:
+                logger.info(f"Skipping torrent removed during this run: {torrent.name} [Hash: {torrent.hash}]")
+                removed_hashes.add(torrent.hash)
+                continue
             except Exception as ex:
                 self.config.notify(ex, "Get Torrent Info", False)
                 logger.warning(ex)
@@ -259,6 +266,8 @@ class Qbt:
                 "is_complete": is_complete,
             }
             self.torrentinfo[torrent_name] = torrentattr
+        if removed_hashes:
+            self.torrent_list = [torrent for torrent in self.torrent_list if torrent.hash not in removed_hashes]
 
     def add_torrent_files(self, torrent_hash, torrent_files, save_path):
         """Process torrent files by adding the hash to the appropriate torrent_files list.
@@ -341,6 +350,14 @@ class Qbt:
     def get_torrents(self, params):
         """Get torrents from qBittorrent"""
         return self.client.torrents.info(**params)
+
+    def get_torrent_trackers(self, torrent):
+        """Return the torrent's trackers, or None if it was removed from qBittorrent."""
+        try:
+            return torrent.trackers
+        except NotFound404Error:
+            logger.info(f"Skipping torrent removed during this run: {torrent.name} [Hash: {torrent.hash}]")
+            return None
 
     def get_tracker_urls(self, trackers):
         """Get tracker urls from torrent"""
