@@ -1162,3 +1162,88 @@ def test_scheduled_tagging_only_still_clears_marker():
     ru = make_remove_unregistered(qbt)
     ru.rem_unregistered()
     assert [c for c in t.calls if c[0] == "remove_tags" and c[1].get("tags") == marker]
+
+
+# ── review follow-ups: retry duplicate markers, unused marker tag definitions ──
+
+
+def test_retry_after_tag_error_failure_does_not_stamp_second_marker():
+    """A retry after the marker write must not stamp a second timestamped marker."""
+    from qbittorrentapi import APIConnectionError
+
+    cfg = _confirm_cfg()
+    cfg.commands["tag_tracker_error"] = True
+    t = FakeTorrent(
+        name="T.Retry",
+        hash="hretry",
+        category="Test",
+        tags="",
+        added_on=int(time.time()) - 3600,
+        trackers=[_Tracker(url="http://a.example/announce", status=4, msg="Unregistered torrent")],
+    )
+    qbt = _make_issue_qbt(t, config=cfg)
+    qbt._torrentissue_override = [t]
+    ru = make_remove_unregistered(qbt)
+
+    # The retry runs a few seconds later, so its marker timestamp differs.
+    clock = {"now": time.time()}
+
+    def advance(_seconds):
+        clock["now"] += 5
+
+    with (
+        patch.object(ru, "tag_tracker_error", side_effect=[APIConnectionError("boom"), None]),
+        patch("modules.qbit_error_handler.time.sleep", side_effect=advance),
+        patch("modules.core.remove_unregistered.time.time", side_effect=lambda: clock["now"]),
+    ):
+        ru.process_torrent_issues()
+
+    markers = [x for x in (t.tags or "").split(", ") if x.startswith("unregisteredCheck_")]
+    assert len(markers) == 1
+
+
+def test_clear_pending_markers_removes_every_valid_marker():
+    cfg = _confirm_cfg()
+    now = int(time.time())
+    t = FakeTorrent(
+        name="T.Multi",
+        hash="hmulti",
+        category="Test",
+        tags=f"unregisteredCheck_{now - 100}, unregisteredCheck_{now - 50}, keepme",
+        trackers=[_Tracker(url="http://a.example/announce", status=2)],
+    )
+    qbt = _make_qbt(torrents=[t], config=cfg)
+    ru = make_remove_unregistered(qbt)
+
+    ru.clear_stale_pending_markers()
+
+    assert (t.tags or "") == "keepme"
+
+
+def test_unused_marker_tag_definitions_are_deleted_but_shared_ones_kept():
+    from modules.core.remove_unregistered import delete_unused_marker_tags
+    from tests.factories import FakeClient
+
+    cfg = _confirm_cfg()
+    used = "unregisteredCheck_200"
+    t = FakeTorrent(name="T.Used", hash="hused", category="Test", tags=used, trackers=[_Tracker(url="http://a.example/announce")])
+    client = FakeClient(tags=["unregisteredCheck_100", used, "unregisteredCheck_junk", "other"])
+    qbt = FakeQbtManager(torrents=[t], config=cfg, client=client)
+
+    delete_unused_marker_tags(qbt)
+
+    assert sorted(client.torrent_tags.tags) == sorted([used, "unregisteredCheck_junk", "other"])
+
+
+def test_unused_marker_tag_definitions_kept_in_dry_run():
+    from modules.core.remove_unregistered import delete_unused_marker_tags
+    from tests.factories import FakeClient
+
+    cfg = _confirm_cfg()
+    cfg.dry_run = True
+    client = FakeClient(tags=["unregisteredCheck_100"])
+    qbt = FakeQbtManager(torrents=[], config=cfg, client=client)
+
+    delete_unused_marker_tags(qbt)
+
+    assert client.torrent_tags.tags == ["unregisteredCheck_100"]
