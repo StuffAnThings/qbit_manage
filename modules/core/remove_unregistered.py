@@ -15,6 +15,75 @@ BHD_TRACKER_DOMAIN = "tracker.beyond-hd.me"
 logger = util.logger
 
 
+def _marker_epoch(unregistered_tag, tag):
+    """Return the first-seen epoch encoded in a pending-removal marker tag, else None."""
+    prefix = f"{unregistered_tag}_"
+    if not tag.startswith(prefix):
+        return None
+    try:
+        return int(tag[len(prefix) :])
+    except ValueError:
+        return None
+
+
+def find_pending_marker(unregistered_tag, check_tags):
+    """Return (marker_tag, first_seen_epoch) for a valid pending-removal flag, else (None, None).
+
+    A marker whose timestamp is unparseable (e.g. hand-edited, or an unrelated
+    tag that shares the prefix) is ignored, so a malformed tag can never
+    short-circuit the dwell window into an immediate deletion.
+    """
+    for tag in check_tags:
+        epoch = _marker_epoch(unregistered_tag, tag)
+        if epoch is not None:
+            return tag, epoch
+    return None, None
+
+
+def clear_pending_markers(qbt, hashes=None, keep_hashes=frozenset()):
+    """Drop every pending-removal marker from torrents not in keep_hashes; honors dry_run."""
+    config = qbt.config
+    torrent_list = qbt.torrent_list
+    if hashes:
+        torrent_list = [t for t in torrent_list if t.hash in hashes]
+    for torrent in torrent_list:
+        if torrent.hash in keep_hashes:
+            continue
+        markers = [t for t in util.get_list(torrent.tags) if _marker_epoch(config.unregistered_tag, t) is not None]
+        if not markers:
+            continue
+        if not config.dry_run:
+            for marker in markers:
+                torrent.remove_tags(tags=marker)
+        action = "Would clear" if config.dry_run else "Cleared"
+        logger.print_line(
+            logger.insert_space(f"{action} pending-removal flag (no longer unregistered): {torrent.name}", 3),
+            config.loglevel,
+        )
+
+
+def delete_unused_marker_tags(qbt):
+    """Delete marker tag definitions no torrent carries.
+
+    remove_tags() and torrent deletion only drop the assignment; qBittorrent keeps
+    the global tag, so each dwell timestamp would otherwise accumulate forever.
+    Torrents are re-read because the cached list holds pre-removal tags, and a
+    tag still on any torrent is kept since torrents can share a timestamp.
+    """
+    config = qbt.config
+    if config.dry_run:
+        return
+    markers = [t for t in qbt.client.torrent_tags.tags if _marker_epoch(config.unregistered_tag, t) is not None]
+    if not markers:
+        return
+    in_use = set()
+    for torrent in qbt.get_torrents({}):
+        in_use.update(util.get_list(torrent.tags))
+    unused = [t for t in markers if t not in in_use]
+    if unused:
+        qbt.client.torrent_tags.delete_tags(unused)
+
+
 class RemoveUnregistered:
     def __init__(self, qbit_manager, hashes: list[str] = None):
         self.qbt = qbit_manager
@@ -26,14 +95,17 @@ class RemoveUnregistered:
         self.stats_untagged = 0
         self.tor_error_summary = ""
         self.tag_error = self.config.tracker_error_tag
+        self.unregistered_tag = self.config.unregistered_tag
         self.cfg_rem_unregistered = self.config.commands["rem_unregistered"]
         self.cfg_tag_error = self.config.commands["tag_tracker_error"]
         self.rem_unregistered_ignore_list = self.config.settings["rem_unregistered_ignore_list"]
         self.filter_completed = self.config.settings["rem_unregistered_filter_completed"]
         self.rem_unregistered_grace_minutes = self.config.settings["rem_unregistered_grace_minutes"]
         self.rem_unregistered_max_torrents = self.config.settings["rem_unregistered_max_torrents"]
+        self.confirm_minutes = self.config.settings["rem_unregistered_confirm_minutes"]
         self.hashes = hashes
         self.tracker_del_count = {}
+        self.confirmed_unregistered_hashes = set()
 
         tag_error_msg = "Tagging Torrents with Tracker Errors" if self.cfg_tag_error else ""
         rem_unregistered_msg = "Removing Unregistered Torrents" if self.cfg_rem_unregistered else ""
@@ -89,6 +161,10 @@ class RemoveUnregistered:
 
         self.config.webhooks_factory.notify(torrents_updated, notify_attr, group_by="tag")
 
+    def get_pending_removal(self, check_tags):
+        """Return (marker_tag, first_seen_epoch) for a valid pending-removal flag, else (None, None)."""
+        return find_pending_marker(self.unregistered_tag, check_tags)
+
     def check_for_unregistered_torrents_in_bhd(self, tracker, msg_up, torrent_hash):
         """
         Checks if a torrent is unregistered in BHD using their deletion reasons.
@@ -132,6 +208,8 @@ class RemoveUnregistered:
         self.notify_attr_issue = []  # List of single torrent attributes to send to notifiarr
         self.torrents_updated_unreg = []  # List of torrents updated
         self.notify_attr_unreg = []  # List of single torrent attributes to send to notifiarr
+        self.confirmed_unregistered_hashes = set()  # torrents reconfirmed unregistered this run
+        self.stamped_hashes = set()  # torrents stamped with a dwell marker this run
 
         torrent_issue_list = self.qbt.torrentissue
         if self.hashes:
@@ -174,8 +252,6 @@ class RemoveUnregistered:
                 )
                 failing_trackers = [trk for trk in real_trackers if TrackerStatus(trk.status) in terminal_failures]
                 if not failing_trackers:
-                    # No tracker reported a terminal failure (only DISABLED/pseudo
-                    # entries remain); nothing actionable.
                     return
 
                 # Scan every failing tracker, not just the last one, so an
@@ -194,6 +270,13 @@ class RemoveUnregistered:
                         unreg_tracker = trk
                         break
 
+                # Reconfirmed unregistered this run: its dwell marker is legitimate, but
+                # only while removal and the dwell timer are both enabled. Every other
+                # marker is cleared afterwards by clear_stale_pending_markers, so the
+                # dwell window only survives continuous unregistration.
+                if unreg_tracker is not None and self.cfg_rem_unregistered and self.confirm_minutes:
+                    self.confirmed_unregistered_hashes.add(torrent.hash)
+
                 if self.cfg_rem_unregistered and unreg_tracker is not None:
                     msg = unreg_tracker.msg
                     msg_up = (msg or "").upper()
@@ -204,6 +287,8 @@ class RemoveUnregistered:
                             self.config.loglevel,
                         )
                     else:
+                        pending_tag, first_seen = self.get_pending_removal(check_tags)
+                        confirmed = first_seen is not None and (time.time() - first_seen) >= self.confirm_minutes * 60
                         skip, age = self.is_within_grace(torrent)
                         if skip:
                             logger.print_line(
@@ -211,6 +296,19 @@ class RemoveUnregistered:
                                     f"Skipping removal (within grace "
                                     f"{self.rem_unregistered_grace_minutes} min, age {age:.1f} min): "
                                     f"{self.t_name}",
+                                    3,
+                                ),
+                                self.config.loglevel,
+                            )
+                        elif self.confirm_minutes and not confirmed:
+                            # First sighting stamps a marker tag with the current time.
+                            # check_tags is captured before retries, so track stamps per run.
+                            if pending_tag is None and torrent.hash not in self.stamped_hashes and not self.config.dry_run:
+                                torrent.add_tags(tags=f"{self.unregistered_tag}_{int(time.time())}")
+                                self.stamped_hashes.add(torrent.hash)
+                            logger.print_line(
+                                logger.insert_space(
+                                    f"Skipping removal (pending confirmation for {self.confirm_minutes} min): {self.t_name}",
                                     3,
                                 ),
                                 self.config.loglevel,
@@ -230,6 +328,20 @@ class RemoveUnregistered:
                 logger.stacktrace()
                 self.config.notify(ex, "Remove Unregistered Torrents", False)
                 logger.error(f"Remove Unregistered Torrents Error: {ex}")
+
+    def clear_stale_pending_markers(self):
+        """Drop pending-removal markers on torrents not reconfirmed unregistered this run.
+
+        process_torrent_issues() and remove_previous_errors() only iterate torrents
+        that get_torrent_info() classified as unregistered (torrentissue) or working
+        (torrentvalid). A torrent whose current snapshot is inconclusive - every real
+        tracker UPDATING/NOT_CONTACTED, or no actionable tracker - lands in neither
+        list, so without this sweep its marker would persist across the interruption
+        and later short-circuit the dwell window into an immediate deletion. Clearing
+        every marker except those reconfirmed this run makes the dwell timer require
+        continuous unregistration.
+        """
+        clear_pending_markers(self.qbt, self.hashes, self.confirmed_unregistered_hashes)
 
     def check_max_limit_and_delete(self, msg, tracker, torrent):
         """Checks if the max limit of torrents to remove has been reached for the tracker."""
@@ -255,6 +367,10 @@ class RemoveUnregistered:
         start_time = time.time()
         self.remove_previous_errors()
         self.process_torrent_issues()
+        # A web request that omits rem_unregistered must not reset in-flight dwell timers.
+        if self.cfg_rem_unregistered or not self.config.web_api_enabled:
+            self.clear_stale_pending_markers()
+            delete_unused_marker_tags(self.qbt)
 
         self.config.webhooks_factory.notify(self.torrents_updated_issue, self.notify_attr_issue, group_by="status")
         self.config.webhooks_factory.notify(self.torrents_updated_unreg, self.notify_attr_unreg, group_by="status")
