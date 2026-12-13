@@ -306,6 +306,7 @@ class FakeConfig:
             "rem_unregistered_grace_minutes": 0,
             "rem_unregistered_max_torrents": 0,
             "rem_unregistered_ignore_list": [],
+            "rem_unregistered_ignore_categories": [],
         }
     )
     root_dir: str = "/data/torrents/"
@@ -635,11 +636,13 @@ def make_remove_unregistered(qbt_manager, hashes=None):
     instance.cfg_rem_unregistered = qbt_manager.config.commands.get("rem_unregistered", True)
     instance.cfg_tag_error = qbt_manager.config.commands.get("tag_tracker_error", True)
     instance.rem_unregistered_ignore_list = qbt_manager.config.settings.get("rem_unregistered_ignore_list", [])
+    instance.ignore_categories = qbt_manager.config.settings.get("rem_unregistered_ignore_categories", [])
     instance.filter_completed = qbt_manager.config.settings.get("rem_unregistered_filter_completed", True)
     instance.rem_unregistered_grace_minutes = qbt_manager.config.settings.get("rem_unregistered_grace_minutes", 0)
     instance.rem_unregistered_max_torrents = qbt_manager.config.settings.get("rem_unregistered_max_torrents", 0)
     instance.hashes = hashes
     instance.tracker_del_count = {}
+    instance.ignored_hashes = set()
     instance.torrents_updated_issue = []
     instance.notify_attr_issue = []
     instance.torrents_updated_unreg = []

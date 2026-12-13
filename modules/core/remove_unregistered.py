@@ -29,6 +29,7 @@ class RemoveUnregistered:
         self.cfg_rem_unregistered = self.config.commands["rem_unregistered"]
         self.cfg_tag_error = self.config.commands["tag_tracker_error"]
         self.rem_unregistered_ignore_list = self.config.settings["rem_unregistered_ignore_list"]
+        self.ignore_categories = self.config.settings["rem_unregistered_ignore_categories"]
         self.filter_completed = self.config.settings["rem_unregistered_filter_completed"]
         self.rem_unregistered_grace_minutes = self.config.settings["rem_unregistered_grace_minutes"]
         self.rem_unregistered_max_torrents = self.config.settings["rem_unregistered_max_torrents"]
@@ -59,6 +60,8 @@ class RemoveUnregistered:
         if self.hashes:
             torrent_valid_list = [t for t in torrent_valid_list if t.hash in self.hashes]
         for torrent in torrent_valid_list:
+            if torrent.category in self.ignore_categories:
+                continue
             check_tags = util.get_list(torrent.tags)
             t_name = torrent.name
             # Remove any error torrents Tags that are no longer unreachable.
@@ -135,11 +138,19 @@ class RemoveUnregistered:
         self.notify_attr_issue = []  # List of single torrent attributes to send to notifiarr
         self.torrents_updated_unreg = []  # List of torrents updated
         self.notify_attr_unreg = []  # List of single torrent attributes to send to notifiarr
+        # A hash-scoped run can remove a torrent that shares files with an ignored torrent outside that scope.
+        self.ignored_hashes = (
+            {torrent.hash for torrent in self.qbt.torrent_list if torrent.category in self.ignore_categories}
+            if self.ignore_categories
+            else set()
+        )
 
         torrent_issue_list = self.qbt.torrentissue
         if self.hashes:
             torrent_issue_list = [t for t in torrent_issue_list if t.hash in self.hashes]
         for torrent in torrent_issue_list:
+            if torrent.category in self.ignore_categories:
+                continue
             self.t_name = torrent.name
             self.t_cat = self.qbt.torrentinfo[self.t_name]["Category"]
             self.t_msg = self.qbt.torrentinfo[self.t_name]["msg"]
@@ -337,24 +348,16 @@ class RemoveUnregistered:
             "torrent_tracker": tracker["url"],
             "notifiarr_indexer": tracker["notifiarr"],
         }
-        if self.qbt.has_cross_seed(torrent):
-            # Checks if any of the original torrents are working
-            if "" in self.t_msg or 2 in self.t_status:
-                attr["torrents_deleted_and_contents"] = False
-                if not self.config.dry_run:
-                    self.qbt.tor_delete_recycle(torrent, attr)
-                body += logger.print_line(logger.insert_space("Deleted .torrent but NOT content files.", 8), self.config.loglevel)
-                self.stats_deleted += 1
-            else:
-                attr["torrents_deleted_and_contents"] = True
-                if not self.config.dry_run:
-                    self.qbt.tor_delete_recycle(torrent, attr)
-                body += logger.print_line(logger.insert_space("Deleted .torrent AND content files.", 8), self.config.loglevel)
-                self.stats_deleted_contents += 1
+        keep_files = (self.ignored_hashes and self.qbt.shares_files_with(torrent, self.ignored_hashes)) or (
+            self.qbt.has_cross_seed(torrent) and ("" in self.t_msg or 2 in self.t_status)
+        )
+        attr["torrents_deleted_and_contents"] = not keep_files
+        if not self.config.dry_run:
+            self.qbt.tor_delete_recycle(torrent, attr)
+        if keep_files:
+            body += logger.print_line(logger.insert_space("Deleted .torrent but NOT content files.", 8), self.config.loglevel)
+            self.stats_deleted += 1
         else:
-            attr["torrents_deleted_and_contents"] = True
-            if not self.config.dry_run:
-                self.qbt.tor_delete_recycle(torrent, attr)
             body += logger.print_line(logger.insert_space("Deleted .torrent AND content files.", 8), self.config.loglevel)
             self.stats_deleted_contents += 1
         attr["body"] = "\n".join(body)

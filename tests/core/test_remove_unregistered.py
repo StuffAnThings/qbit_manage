@@ -13,9 +13,13 @@ Tests cover:
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from modules.core.remove_unregistered import BHD_TRACKER_DOMAIN
+from modules.qbittorrent import Qbt
 from modules.util import TorrentMessages
 from modules.util import list_in_text
 from tests.factories import FakeConfig
@@ -476,6 +480,82 @@ def _make_issue_qbt(torrent, *, config):
         }
     }
     return _make_qbt(torrents=[torrent], config=config, torrentinfo=torrentinfo)
+
+
+@pytest.mark.parametrize(
+    ("ignored_categories", "category", "skipped"),
+    [
+        (["downloads"], "downloads", True),
+        ([], "downloads", False),
+        (["downloads"], "Downloads", False),
+        (["downloads"], "downloads-extra", False),
+        ([""], "", True),
+    ],
+)
+def test_category_exclusion_from_removal(ignored_categories, category, skipped):
+    cfg = FakeConfig()
+    cfg.settings["rem_unregistered_ignore_categories"] = ignored_categories
+    cfg.commands["tag_tracker_error"] = False
+    torrent = FakeTorrent(category=category, trackers=[_Tracker(url=_GENERIC_TRACKER_URL, status=4, msg="UNREGISTERED")])
+    qbt = _make_issue_qbt(torrent, config=cfg)
+
+    make_remove_unregistered(qbt).rem_unregistered()
+
+    assert len(qbt.tor_delete_recycle_calls) == (0 if skipped else 1)
+
+
+@pytest.mark.parametrize("ignored_categories", [[], ["downloads"]])
+def test_category_exclusion_from_tracker_error_tagging(ignored_categories):
+    cfg = FakeConfig()
+    cfg.settings["rem_unregistered_ignore_categories"] = ignored_categories
+    cfg.commands["rem_unregistered"] = False
+    torrent = FakeTorrent(category="downloads", trackers=[_Tracker(url=_GENERIC_TRACKER_URL, status=4, msg="TRACKER DOWN")])
+    qbt = _make_issue_qbt(torrent, config=cfg)
+
+    make_remove_unregistered(qbt, hashes=[torrent.hash]).rem_unregistered()
+
+    assert (cfg.tracker_error_tag in torrent.tags) is (not ignored_categories)
+
+
+@pytest.mark.parametrize("ignored_categories", [[], ["downloads"]])
+def test_category_exclusion_from_tracker_error_untagging(ignored_categories):
+    cfg = FakeConfig()
+    cfg.settings["rem_unregistered_ignore_categories"] = ignored_categories
+    torrent = FakeTorrent(
+        category="downloads", tags=cfg.tracker_error_tag, trackers=[_Tracker(url=_GENERIC_TRACKER_URL, status=2)]
+    )
+    qbt = _make_issue_qbt(torrent, config=cfg)
+
+    make_remove_unregistered(qbt).rem_unregistered()
+
+    assert (cfg.tracker_error_tag in torrent.tags) is bool(ignored_categories)
+
+
+@pytest.mark.parametrize("ignored_is_original", [False, True])
+def test_removal_keeps_files_shared_with_ignored_torrent(ignored_is_original):
+    cfg = FakeConfig()
+    cfg.settings["rem_unregistered_ignore_categories"] = ["downloads"]
+    cfg.commands["tag_tracker_error"] = False
+    tracker = _Tracker(url=_GENERIC_TRACKER_URL, status=4, msg="UNREGISTERED")
+    files = [SimpleNamespace(name="shared.bin")]
+    eligible = FakeTorrent(name="media", hash="eligible", category="media", trackers=[tracker], files=files)
+    ignored = FakeTorrent(name="manual", hash="ignored", category="downloads", trackers=[tracker], files=files)
+    qbt = FakeQbtManager(
+        torrents=[eligible, ignored],
+        config=cfg,
+        torrentissue=[eligible, ignored],
+        torrentinfo={eligible.name: {"Category": eligible.category, "msg": [tracker.msg], "status": [tracker.status]}},
+    )
+    original, cross_seed = (ignored, eligible) if ignored_is_original else (eligible, ignored)
+    for torrent in (original, cross_seed):
+        Qbt.add_torrent_files(qbt, torrent.hash, torrent.files, torrent.save_path)
+
+    with patch.object(qbt, "shares_files_with", Qbt.shares_files_with.__get__(qbt), create=True):
+        make_remove_unregistered(qbt, hashes=[eligible.hash]).rem_unregistered()
+
+    [(removed, attrs)] = qbt.tor_delete_recycle_calls
+    assert removed is eligible
+    assert attrs["torrents_deleted_and_contents"] is False
 
 
 # ── process_torrent_issues (multi-tracker detection) ─────────────────────────
