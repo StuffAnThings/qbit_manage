@@ -240,8 +240,9 @@
   fill: currentColor;
 }
 
-/* Hide browser's built-in password visibility toggle */
-.hide-password-toggle::-webkit-textfield-decoration-container,
+/* Hide browser's built-in password visibility toggle.
+   Don't add ::-webkit-textfield-decoration-container here: in Safari it wraps
+   the field's inner text editor, so hiding it leaves nowhere to type. */
 .hide-password-toggle::-webkit-credentials-auto-fill-button,
 .hide-password-toggle::-webkit-strong-password-auto-fill-button {
   display: none !important;
