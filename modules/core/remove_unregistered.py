@@ -4,6 +4,7 @@ from qbittorrentapi import TrackerStatus
 
 from modules import util
 from modules.qbit_error_handler import handle_qbit_api_errors
+from modules.qbit_error_handler import safe_execute_with_qbit_error_handling
 from modules.util import TorrentMessages
 from modules.util import list_in_text
 
@@ -18,7 +19,7 @@ logger = util.logger
 def _marker_epoch(unregistered_tag, tag):
     """Return the first-seen epoch encoded in a pending-removal marker tag, else None."""
     prefix = f"{unregistered_tag}_"
-    if not tag.startswith(prefix):
+    if not unregistered_tag or not tag.startswith(prefix):
         return None
     try:
         return int(tag[len(prefix) :])
@@ -369,8 +370,9 @@ class RemoveUnregistered:
         self.process_torrent_issues()
         # A web request that omits rem_unregistered must not reset in-flight dwell timers.
         if self.cfg_rem_unregistered or not self.config.web_api_enabled:
-            self.clear_stale_pending_markers()
-            delete_unused_marker_tags(self.qbt)
+            # Handled here: an error escaping would make execute_qbit_commands rerun the removal pass.
+            safe_execute_with_qbit_error_handling(self.clear_stale_pending_markers, "Clear Stale Unregistered Markers")
+            safe_execute_with_qbit_error_handling(lambda: delete_unused_marker_tags(self.qbt), "Delete Unused Marker Tags")
 
         self.config.webhooks_factory.notify(self.torrents_updated_issue, self.notify_attr_issue, group_by="status")
         self.config.webhooks_factory.notify(self.torrents_updated_unreg, self.notify_attr_unreg, group_by="status")

@@ -1847,6 +1847,7 @@ def execute_qbit_commands(qbit_manager, commands, stats, hashes=None):
     from modules.core.remove_orphaned import RemoveOrphaned
     from modules.core.remove_unregistered import RemoveUnregistered
     from modules.core.remove_unregistered import clear_pending_markers
+    from modules.core.remove_unregistered import delete_unused_marker_tags
     from modules.core.share_limits import ShareLimits
     from modules.core.tag_nohardlinks import TagNoHardLinks
     from modules.core.tags import Tags
@@ -1918,6 +1919,7 @@ def execute_qbit_commands(qbit_manager, commands, stats, hashes=None):
         safe_execute_with_qbit_error_handling(
             lambda: clear_pending_markers(qbit_manager, hashes), "Clear Stale Unregistered Markers"
         )
+        safe_execute_with_qbit_error_handling(lambda: delete_unused_marker_tags(qbit_manager), "Delete Unused Marker Tags")
 
     # Recheck Torrents
     if commands.get("recheck"):

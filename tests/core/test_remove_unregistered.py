@@ -1247,3 +1247,75 @@ def test_unused_marker_tag_definitions_kept_in_dry_run():
     delete_unused_marker_tags(qbt)
 
     assert client.torrent_tags.tags == ["unregisteredCheck_100"]
+
+
+# ── housekeeping failures must not replay removal ────────────────────────────
+
+
+@pytest.mark.parametrize("failing_call", ["clear_pending_markers", "delete_unused_marker_tags"])
+def test_marker_cleanup_api_error_does_not_replay_removal(failing_call):
+    """A retryable API error in cleanup must not rerun RemoveUnregistered and drop its stats."""
+    from qbittorrentapi import APIConnectionError
+
+    from modules.util import execute_qbit_commands
+
+    t = FakeTorrent(
+        name="T.Cleanup",
+        hash="hcleanup",
+        category="Test",
+        tags="",
+        trackers=[_Tracker(url="http://a.example/announce", status=4, msg="Unregistered torrent")],
+    )
+    cfg = FakeConfig()
+    qbt = _make_issue_qbt(t, config=cfg)
+    qbt._torrentvalid_override = []
+    stats = {"tagged": 0}
+
+    with (
+        patch(f"modules.core.remove_unregistered.{failing_call}", side_effect=APIConnectionError("boom")),
+        patch("modules.qbit_error_handler.time.sleep"),
+    ):
+        execute_qbit_commands(qbt, {"rem_unregistered": True, "tag_tracker_error": False}, stats)
+
+    assert len(qbt.tor_delete_recycle_calls) == 1
+    assert stats["rem_unreg"] == 1
+    assert any("T.Cleanup" in names for names, _, _ in cfg.webhooks_factory.notify_calls)
+
+
+def test_empty_unregistered_tag_matches_no_tags():
+    """With the dwell timer off an empty unregistered_tag is allowed; it must not claim tags like '_123'."""
+    cfg = FakeConfig(unregistered_tag="")
+    t = FakeTorrent(name="T.Empty", hash="hempty", category="Test", tags="_123, keep")
+    qbt = _make_qbt(torrents=[t], config=cfg)
+
+    make_remove_unregistered(qbt).clear_stale_pending_markers()
+
+    assert t.tags == "_123, keep"
+
+
+def test_execute_commands_deletes_unused_marker_tags_when_disabled():
+    from modules.util import execute_qbit_commands
+    from tests.factories import FakeClient
+
+    marker = "unregisteredCheck_100"
+    t = FakeTorrent(name="T.Orph", hash="horph", category="Test", tags=marker)
+    client = FakeClient(tags=[marker, "keep"])
+    qbt = FakeQbtManager(torrents=[t], config=FakeConfig(), client=client)
+
+    execute_qbit_commands(qbt, {"rem_unregistered": False, "tag_tracker_error": False}, {})
+
+    assert client.torrent_tags.tags == ["keep"]
+
+
+def test_execute_commands_web_api_keeps_marker_tags_when_removal_omitted():
+    """A web request that omits removal must leave marker tag definitions unchanged."""
+    from modules.util import execute_qbit_commands
+    from tests.factories import FakeClient
+
+    client = FakeClient(tags=["unregisteredCheck_100"])
+    qbt = FakeQbtManager(torrents=[], config=FakeConfig(web_api_enabled=True), client=client)
+
+    execute_qbit_commands(qbt, {"recheck": False}, {})
+
+    assert client.torrent_tags.tags == ["unregisteredCheck_100"]
+    assert not client.torrent_tags.calls
