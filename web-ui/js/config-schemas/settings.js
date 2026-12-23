@@ -139,7 +139,7 @@ export const settingsSchema = {
             name: 'rem_unregistered_ignore_categories',
             type: 'array',
             label: 'Ignore Categories for Unregistered Removal and Tracker Errors',
-            description: 'Exact, case-sensitive category names to skip when removing unregistered torrents and adding or clearing tracker error tags.',
+            description: 'Exact, case-sensitive category names to skip when removing unregistered torrents and adding or clearing tracker error tags. An empty entry ("") skips uncategorized torrents.',
             items: { type: 'text' },
             default: []
         },

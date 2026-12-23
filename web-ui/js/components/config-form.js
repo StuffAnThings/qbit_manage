@@ -1377,7 +1377,7 @@ class ConfigForm {
         return allValues;
     }
 
-    cleanupEmptyValues(obj) {
+    cleanupEmptyValues(obj, keepEmptyStrings = false) {
         if (obj === null || obj === undefined) {
             return null;
         }
@@ -1388,7 +1388,7 @@ class ConfigForm {
         if (Array.isArray(obj)) {
             const newArr = obj
                 .map(v => this.cleanupEmptyValues(v))
-                .filter(v => v !== null && v !== '' && (!Array.isArray(v) || v.length > 0));
+                .filter(v => v !== null && (keepEmptyStrings || v !== '') && (!Array.isArray(v) || v.length > 0));
             return newArr.length > 0 ? newArr : null;
         }
 
@@ -1398,7 +1398,7 @@ class ConfigForm {
                 // Skip internal properties and UI-only fields
                 if (key === '_originalNohardlinksFormat' || key === 'apply_to_all_value') continue;
 
-                const value = this.cleanupEmptyValues(obj[key]);
+                const value = this.cleanupEmptyValues(obj[key], key === 'rem_unregistered_ignore_categories');
 
                 // Special handling for notification sections - preserve them even if they appear empty
                 // This ensures that sections like 'notifiarr', 'apprise', 'webhooks' are not removed

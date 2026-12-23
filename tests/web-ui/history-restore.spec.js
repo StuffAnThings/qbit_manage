@@ -57,6 +57,45 @@ test("undo and redo send the backup that holds the target state's secrets", asyn
   expect(puts).toEqual([null, "config_1.yml", "config_2.yml"]);
 });
 
+test("save, undo and redo keep the empty entry that skips uncategorized torrents", async ({ page }) => {
+  await loadApplication(page);
+
+  const saved = await page.evaluate(async () => {
+    const app = window.app;
+    const settings = {
+      rem_unregistered_ignore_categories: ["downloads", ""],
+      rem_unregistered_ignore_list: ["keyword", ""],
+    };
+    app.currentConfig = "config.yml";
+    app.currentSection = "nohardlinks";
+    app.configData = { settings, nohardlinks: { Movies: null } };
+    app.configForm.currentData = { Movies: null };
+    app.configForm.loadSection = async () => {};
+    app.updateSaveButton = () => {};
+    app.clearAllDirtyIndicators = () => {};
+    app.api.supportsBackups = false;
+    await app.historyManager.initializeFromBackups("config.yml", app.configData);
+
+    const saved = [];
+    app.api.put = async (_endpoint, body) => {
+      saved.push(body.data.settings);
+      return { status: "success" };
+    };
+    app.api.getConfig = async () => ({ data: app.configData });
+
+    await app.saveConfig();
+    await app.undoConfig();
+    await app.redoConfig();
+
+    app.configData.settings = { rem_unregistered_ignore_categories: [""] };
+    await app.saveConfig();
+    return saved;
+  });
+
+  const both = { rem_unregistered_ignore_categories: ["downloads", ""], rem_unregistered_ignore_list: ["keyword"] };
+  expect(saved).toEqual([both, both, both, { rem_unregistered_ignore_categories: [""] }]);
+});
+
 test("a new edit after undo drops the backups of the discarded redo states", async ({ page }) => {
   await loadApplication(page);
 
