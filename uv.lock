@@ -1225,7 +1225,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = "==9.1.1" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = "==7.1.0" },
     { name = "pytimeparse2", specifier = "==1.7.1" },
-    { name = "qbittorrent-api", specifier = "==2026.12.0" },
+    { name = "qbittorrent-api", specifier = "==2026.12.1" },
     { name = "requests", specifier = "==2.34.2" },
     { name = "retrying", specifier = "==1.4.2" },
     { name = "ruamel-yaml", specifier = "==0.19.1" },
@@ -1237,16 +1237,16 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "qbittorrent-api"
-version = "2026.12.0"
+version = "2026.12.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "packaging" },
     { name = "requests" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/12/07/6ec581b1a51700df32a5405bdeffe62f3f3531282e9b81b90055c1867422/qbittorrent_api-2026.12.0.tar.gz", hash = "sha256:d638019c62bb13c5068d68e6a667d217589830b5d5c80d0cd0b579848585cb01", size = 1466585, upload-time = "2026-12-23T05:04:36.174Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7b/51/d76912ccd92523f21c095d3215b4c66bfe80f36e77fafba7ed252d3a4bb9/qbittorrent_api-2026.12.1.tar.gz", hash = "sha256:a786c99f1e631c0e7af434a47b56ebb49be65ffcd4f81313c43a975a964d1ab9", size = 1466661, upload-time = "2026-12-25T00:00:35.752Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/06/36/200536a3dad88050368940c78b445bb2036f932e2df58b84ee341a6ef729/qbittorrent_api-2026.12.0-py3-none-any.whl", hash = "sha256:8df9a60d847a12e238ebe9a7123ddde5497790601636e143f8e029c537c0f8ac", size = 74235, upload-time = "2026-12-23T05:04:34.972Z" },
+    { url = "https://files.pythonhosted.org/packages/cb/a6/d7ac1b8ac097c37678595f257356f28947394c088fa06cd63fe1d42384e5/qbittorrent_api-2026.12.1-py3-none-any.whl", hash = "sha256:eddd812da8dbb0e1d7a31bdc84cfa7c6a93a52258ba3c522d387f17124677fc1", size = 74243, upload-time = "2026-12-25T00:00:34.003Z" },
 ]
 
 [[package]]
