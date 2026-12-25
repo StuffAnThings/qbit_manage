@@ -28,7 +28,7 @@ dependencies = [
     "itsdangerous==2.2.0",
     "limits==5.8.0",
     "pytimeparse2==1.7.1",
-    "qbittorrent-api==2026.12.0",
+    "qbittorrent-api==2026.12.1",
     "requests==2.34.2",
     "retrying==1.4.2",
     "ruamel.yaml==0.19.1",
