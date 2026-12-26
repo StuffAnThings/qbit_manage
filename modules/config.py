@@ -444,6 +444,9 @@ class Config:
             "rem_unregistered_ignore_list": self.util.check_for_attribute(
                 self.data, "rem_unregistered_ignore_list", parent="settings", var_type="upper_list", default=[]
             ),
+            "rem_unregistered_ignore_categories": self.util.check_for_attribute(
+                self.data, "rem_unregistered_ignore_categories", parent="settings", var_type="list", default=[]
+            ),
             "rem_unregistered_grace_minutes": self.util.check_for_attribute(
                 self.data, "rem_unregistered_grace_minutes", parent="settings", var_type="int", default=10, min_int=0
             ),
@@ -451,6 +454,9 @@ class Config:
                 self.data, "rem_unregistered_max_torrents", parent="settings", var_type="int", default=10, min_int=0
             ),
         }
+
+        if any(not isinstance(category, str) for category in self.settings["rem_unregistered_ignore_categories"]):
+            raise Failed("Config Error: rem_unregistered_ignore_categories entries must be strings")
 
         self.tracker_error_tag = self.settings["tracker_error_tag"]
         self.nohardlinks_tag = self.settings["nohardlinks_tag"]

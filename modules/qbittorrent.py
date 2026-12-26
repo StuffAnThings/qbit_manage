@@ -327,6 +327,14 @@ class Qbt:
             logger.trace(f"Torrent: {t_name} [Hash: {t_hash}] has no cross seeds.")
         return cross_seed
 
+    def shares_files_with(self, torrent, other_hashes):
+        """Check whether any of the given other torrents use the same files."""
+        for file in torrent.files:
+            file_torrents = self.torrentfiles[os.path.join(torrent.save_path, file.name)]
+            if file_torrents["original"] in other_hashes or other_hashes.intersection(file_torrents["cross_seed"]):
+                return True
+        return False
+
     def remove_torrent_files(self, torrent):
         """Update the torrent_files list after a torrent is deleted"""
         torrent_hash = torrent.hash
