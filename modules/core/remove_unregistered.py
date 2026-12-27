@@ -15,6 +15,11 @@ BHD_TRACKER_DOMAIN = "tracker.beyond-hd.me"
 logger = util.logger
 
 
+def is_ignored_category(category, ignored_categories):
+    """An ignored category also covers its subcategories; "" covers only torrents with no category."""
+    return any(category == name or (name and category.startswith(f"{name}/")) for name in ignored_categories)
+
+
 class RemoveUnregistered:
     def __init__(self, qbit_manager, hashes: list[str] = None):
         self.qbt = qbit_manager
@@ -60,7 +65,7 @@ class RemoveUnregistered:
         if self.hashes:
             torrent_valid_list = [t for t in torrent_valid_list if t.hash in self.hashes]
         for torrent in torrent_valid_list:
-            if torrent.category in self.ignore_categories:
+            if is_ignored_category(torrent.category, self.ignore_categories):
                 continue
             check_tags = util.get_list(torrent.tags)
             t_name = torrent.name
@@ -140,7 +145,7 @@ class RemoveUnregistered:
         self.notify_attr_unreg = []  # List of single torrent attributes to send to notifiarr
         # A hash-scoped run can remove a torrent that shares files with an ignored torrent outside that scope.
         self.ignored_hashes = (
-            {torrent.hash for torrent in self.qbt.torrent_list if torrent.category in self.ignore_categories}
+            {t.hash for t in self.qbt.torrent_list if is_ignored_category(t.category, self.ignore_categories)}
             if self.ignore_categories
             else set()
         )
@@ -149,7 +154,7 @@ class RemoveUnregistered:
         if self.hashes:
             torrent_issue_list = [t for t in torrent_issue_list if t.hash in self.hashes]
         for torrent in torrent_issue_list:
-            if torrent.category in self.ignore_categories:
+            if is_ignored_category(torrent.category, self.ignore_categories):
                 continue
             self.t_name = torrent.name
             self.t_cat = self.qbt.torrentinfo[self.t_name]["Category"]

@@ -490,6 +490,12 @@ def _make_issue_qbt(torrent, *, config):
         (["downloads"], "Downloads", False),
         (["downloads"], "downloads-extra", False),
         ([""], "", True),
+        (["downloads"], "downloads/iso", True),
+        (["downloads"], "downloads/iso/linux", True),
+        (["downloads/iso"], "downloads", False),
+        (["iso"], "downloads/iso", False),
+        ([""], "downloads", False),
+        ([""], "downloads/iso", False),
     ],
 )
 def test_category_exclusion_from_removal(ignored_categories, category, skipped):
@@ -531,15 +537,16 @@ def test_category_exclusion_from_tracker_error_untagging(ignored_categories):
     assert (cfg.tracker_error_tag in torrent.tags) is bool(ignored_categories)
 
 
+@pytest.mark.parametrize("ignored_category", ["downloads", "downloads/iso"])
 @pytest.mark.parametrize("ignored_is_original", [False, True])
-def test_removal_keeps_files_shared_with_ignored_torrent(ignored_is_original):
+def test_removal_keeps_files_shared_with_ignored_torrent(ignored_is_original, ignored_category):
     cfg = FakeConfig()
     cfg.settings["rem_unregistered_ignore_categories"] = ["downloads"]
     cfg.commands["tag_tracker_error"] = False
     tracker = _Tracker(url=_GENERIC_TRACKER_URL, status=4, msg="UNREGISTERED")
     files = [SimpleNamespace(name="shared.bin")]
     eligible = FakeTorrent(name="media", hash="eligible", category="media", trackers=[tracker], files=files)
-    ignored = FakeTorrent(name="manual", hash="ignored", category="downloads", trackers=[tracker], files=files)
+    ignored = FakeTorrent(name="manual", hash="ignored", category=ignored_category, trackers=[tracker], files=files)
     qbt = FakeQbtManager(
         torrents=[eligible, ignored],
         config=cfg,
