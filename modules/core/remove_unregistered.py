@@ -142,8 +142,6 @@ class RemoveUnregistered:
         for torrent in torrent_issue_list:
             self.t_name = torrent.name
             self.t_cat = self.qbt.torrentinfo[self.t_name]["Category"]
-            self.t_msg = self.qbt.torrentinfo[self.t_name]["msg"]
-            self.t_status = self.qbt.torrentinfo[self.t_name]["status"]
             check_tags = util.get_list(torrent.tags)
 
             @handle_qbit_api_errors(context="process_torrent_issues", retry_attempts=1)
@@ -337,24 +335,15 @@ class RemoveUnregistered:
             "torrent_tracker": tracker["url"],
             "notifiarr_indexer": tracker["notifiarr"],
         }
-        if self.qbt.has_cross_seed(torrent):
-            # Checks if any of the original torrents are working
-            if "" in self.t_msg or 2 in self.t_status:
-                attr["torrents_deleted_and_contents"] = False
-                if not self.config.dry_run:
-                    self.qbt.tor_delete_recycle(torrent, attr)
-                body += logger.print_line(logger.insert_space("Deleted .torrent but NOT content files.", 8), self.config.loglevel)
-                self.stats_deleted += 1
-            else:
-                attr["torrents_deleted_and_contents"] = True
-                if not self.config.dry_run:
-                    self.qbt.tor_delete_recycle(torrent, attr)
-                body += logger.print_line(logger.insert_space("Deleted .torrent AND content files.", 8), self.config.loglevel)
-                self.stats_deleted_contents += 1
+        # Files stay while any other torrent uses them; the last one removed takes them.
+        keep_files = bool(self.qbt.get_file_sharing_hashes(torrent))
+        attr["torrents_deleted_and_contents"] = not keep_files
+        if not self.config.dry_run:
+            self.qbt.tor_delete_recycle(torrent, attr)
+        if keep_files:
+            body += logger.print_line(logger.insert_space("Deleted .torrent but NOT content files.", 8), self.config.loglevel)
+            self.stats_deleted += 1
         else:
-            attr["torrents_deleted_and_contents"] = True
-            if not self.config.dry_run:
-                self.qbt.tor_delete_recycle(torrent, attr)
             body += logger.print_line(logger.insert_space("Deleted .torrent AND content files.", 8), self.config.loglevel)
             self.stats_deleted_contents += 1
         attr["body"] = "\n".join(body)

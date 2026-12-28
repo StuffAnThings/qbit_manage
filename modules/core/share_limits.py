@@ -120,8 +120,6 @@ class ShareLimits:
         for torrent_hash, torrent_dict in self.tdel_dict.items():
             torrent = torrent_dict["torrent"]
             t_name = torrent.name
-            t_msg = self.qbt.torrentinfo[t_name]["msg"]
-            t_status = self.qbt.torrentinfo[t_name]["status"]
             # Double check that the content path is the same before we delete anything
             if util.path_replace(torrent["content_path"], self.root_dir, self.remote_dir) == torrent_dict["content_path"]:
                 trackers = self.qbt.get_torrent_trackers(torrent)
@@ -147,8 +145,8 @@ class ShareLimits:
                     "notifiarr_indexer": tracker["notifiarr"],
                 }
                 if os.path.exists(util.path_replace(torrent["content_path"], self.root_dir, self.remote_dir)):
-                    # Checks if any of the original torrents are working
-                    if self.qbt.has_cross_seed(torrent) and ("" in t_msg or 2 in t_status):
+                    # Files stay while any other torrent uses them; the last one removed takes them.
+                    if self.qbt.get_file_sharing_hashes(torrent):
                         self.stats_deleted += 1
                         attr["torrents_deleted_and_contents"] = False
                         t_deleted.add(t_name)

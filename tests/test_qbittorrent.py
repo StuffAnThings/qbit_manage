@@ -732,3 +732,71 @@ class TestGetCategoryInvalidConfig:
 
         with pytest.raises(Failed):
             Qbt.get_category(fake, "/data/movies")
+
+
+@pytest.mark.parametrize("delete_fails", [False, True])
+@patch("modules.qbittorrent.logger")
+def test_tor_delete_recycle_forgets_files_only_once_the_torrent_is_deleted(_mock_logger, delete_fails):
+    """A torrent whose delete failed still uses its files; a deleted one can no longer list them."""
+
+    class Torrent:
+        name = "release"
+        hash = "hash1"
+        save_path = "/data/"
+        deleted = False
+
+        @property
+        def files(self):
+            assert not self.deleted, "qBittorrent answers 404 for a deleted torrent"
+            return [SimpleNamespace(name="file1.bin")]
+
+        def delete(self, delete_files):
+            if delete_fails:
+                raise OSError("delete failed")
+            self.deleted = True
+
+    torrent = Torrent()
+    qbt = MagicMock(spec=Qbt)
+    qbt.config = SimpleNamespace(recyclebin={"enabled": False}, root_dir="/", remote_dir="/")
+    qbt.torrent_list = []
+    qbt.torrentfiles = {"/data/file1.bin": {"original": "hash1", "cross_seed": ["hash2"]}}
+    qbt.remove_torrent_files = Qbt.remove_torrent_files.__get__(qbt)
+
+    if delete_fails:
+        with pytest.raises(OSError):
+            Qbt.tor_delete_recycle(qbt, torrent, {"torrents_deleted_and_contents": False})
+    else:
+        Qbt.tor_delete_recycle(qbt, torrent, {"torrents_deleted_and_contents": False})
+
+    expected = {"original": "hash1", "cross_seed": ["hash2"]} if delete_fails else {"original": "hash2", "cross_seed": []}
+    assert qbt.torrentfiles["/data/file1.bin"] == expected
+
+
+def test_get_file_sharing_hashes_until_the_last_user_is_left():
+    """Any other torrent using a file counts; once it is gone the last one shares with nobody."""
+    files = [SimpleNamespace(name="file1.bin")]
+    first = SimpleNamespace(name="release", hash="hash1", save_path="/data/", files=files)
+    second = SimpleNamespace(name="other title", hash="hash2", save_path="/data/", files=files)
+    qbt = MagicMock(spec=Qbt)
+    qbt.torrentfiles = {"/data/file1.bin": {"original": "hash1", "cross_seed": ["hash2"]}}
+
+    assert Qbt.get_file_sharing_hashes(qbt, first) == {"hash2"}
+    assert Qbt.get_file_sharing_hashes(qbt, second) == {"hash1"}
+
+    with patch("modules.qbittorrent.logger"):
+        Qbt.remove_torrent_files(qbt, first)
+
+    assert Qbt.get_file_sharing_hashes(qbt, second) == set()
+
+
+def test_get_file_sharing_hashes_looks_at_every_file():
+    """A torrent that shares only a later file still counts."""
+    files = [SimpleNamespace(name="own.bin"), SimpleNamespace(name="shared.bin")]
+    pack = SimpleNamespace(name="pack", hash="pack", save_path="/data/", files=files)
+    qbt = MagicMock(spec=Qbt)
+    qbt.torrentfiles = {
+        "/data/own.bin": {"original": "pack", "cross_seed": []},
+        "/data/shared.bin": {"original": "pack", "cross_seed": ["episode"]},
+    }
+
+    assert Qbt.get_file_sharing_hashes(qbt, pack) == {"episode"}

@@ -13,9 +13,14 @@ Tests cover:
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+from qbittorrentapi import APIConnectionError
+
 from modules.core.remove_unregistered import BHD_TRACKER_DOMAIN
+from modules.qbittorrent import Qbt
 from modules.util import TorrentMessages
 from modules.util import list_in_text
 from tests.factories import FakeConfig
@@ -305,54 +310,20 @@ def test_remove_previous_errors_filters_by_hashes():
 # ── del_unregistered (cross-seed detection) ──────────────────────────────────
 
 
-def test_del_unregistered_cross_seed_with_working_tracker():
-    """Cross-seed with working tracker on sibling → only .torrent deleted."""
-    cfg = FakeConfig(settings={**FakeConfig().settings})
+@pytest.mark.parametrize(("sharing", "with_content"), [({"hash2"}, False), (set(), True)])
+def test_del_unregistered_keeps_content_while_another_torrent_uses_it(sharing, with_content):
     t = FakeTorrent(name="Torrent.NAME.1", hash="hash1", category="Test")
-    qbt = _make_qbt(torrents=[t], config=cfg)
+    qbt = _make_qbt(torrents=[t], config=FakeConfig())
+    qbt.file_sharing_map[t.hash] = sharing
     ru = make_remove_unregistered(qbt)
-    ru.qbt.cross_seed_map[t.hash] = True
-    ru.t_name = "Torrent.NAME.1"
+    ru.t_name = t.name
     ru.t_cat = "Test"
-    ru.t_msg = ["UNREGISTERED"]
-    ru.t_status = [2]  # working → matches 2 in self.t_status
-    tracker = {"url": "tracker1.example", "tag": [], "notifiarr": None}
 
-    ru.del_unregistered("UNREGISTERED", tracker, t)
+    ru.del_unregistered("UNREGISTERED", {"url": "tracker1.example", "tag": [], "notifiarr": None}, t)
 
-    # Should NOT delete content
-    assert ru.stats_deleted == 1
-    assert ru.stats_deleted_contents == 0
-    assert len(ru.qbt.tor_delete_recycle_calls) == 1
-    _, attr = ru.qbt.tor_delete_recycle_calls[0]
-    assert attr["torrents_deleted_and_contents"] is False
-
-
-def test_del_unregistered_cross_seed_all_broken():
-    """Cross-seed with all trackers broken → .torrent AND content deleted.
-
-    The code checks `"" in self.t_msg or 2 in self.t_status`. If neither
-    condition is true (all trackers broken, no empty string in msg),
-    content is deleted.
-    """
-    cfg = FakeConfig(settings={**FakeConfig().settings})
-    t = FakeTorrent(name="Torrent.NAME.1", hash="hash1", category="Test")
-    qbt = _make_qbt(torrents=[t], config=cfg)
-    ru = make_remove_unregistered(qbt)
-    ru.qbt.cross_seed_map[t.hash] = True
-    ru.t_name = "Torrent.NAME.1"
-    ru.t_cat = "Test"
-    ru.t_msg = ["UNREGISTERED"]  # list, no empty strings
-    ru.t_status = [4]  # NOT_WORKING, not 2 (WORKING)
-    tracker = {"url": "tracker1.example", "tag": [], "notifiarr": None}
-
-    ru.del_unregistered("UNREGISTERED", tracker, t)
-
-    # Should delete content
-    assert ru.stats_deleted_contents == 1
-    assert len(ru.qbt.tor_delete_recycle_calls) == 1
-    _, attr = ru.qbt.tor_delete_recycle_calls[0]
-    assert attr["torrents_deleted_and_contents"] is True
+    [(_, attr)] = qbt.tor_delete_recycle_calls
+    assert attr["torrents_deleted_and_contents"] is with_content
+    assert (ru.stats_deleted_contents, ru.stats_deleted) == ((1, 0) if with_content else (0, 1))
 
 
 def test_del_unregistered_no_cross_seed_deletes_content():
@@ -727,3 +698,89 @@ def test_unregistered_message_list_entries_are_detected():
     """Entries from UNREGISTERED_MSGS should match via list_in_text."""
     for msg_up in TorrentMessages.UNREGISTERED_MSGS:
         assert list_in_text(msg_up, TorrentMessages.UNREGISTERED_MSGS)
+
+
+def _remove_from_shared_files(others, *, max_torrents=0, hashes=None, delete_errors=0, listed_first=False):
+    """Run removal on an unregistered torrent whose files other torrents, under other names, also use.
+
+    others is a list of (status, message). Returns the (hash, deleted with content) pairs in call order.
+    """
+    cfg = FakeConfig()
+    cfg.settings.update({"rem_unregistered_grace_minutes": 0, "rem_unregistered_max_torrents": max_torrents})
+    cfg.commands["tag_tracker_error"] = False
+    files = [SimpleNamespace(name="shared.bin")]
+    group = [
+        FakeTorrent(
+            name=f"release {i}", hash=f"hash{i}", trackers=[_Tracker(url=_GENERIC_TRACKER_URL, status=s, msg=m)], files=files
+        )
+        for i, (s, m) in enumerate([(4, "UNREGISTERED"), *others])
+    ]
+    qbt = FakeQbtManager(
+        torrents=group,
+        config=cfg,
+        torrentissue=[t for t in group if t.trackers[0].status != 2],
+        torrentinfo={t.name: {"Category": t.category, "msg": [], "status": []} for t in group},
+    )
+    # qBittorrent may list the other torrents first, which makes one of them the original owner of the file.
+    for torrent in reversed(group) if listed_first else group:
+        Qbt.add_torrent_files(qbt, torrent.hash, torrent.files, torrent.save_path)
+    forget = Qbt.remove_torrent_files.__get__(qbt)
+    calls = []
+
+    def delete_recycle(torrent, attr):
+        calls.append((torrent.hash, attr["torrents_deleted_and_contents"]))
+        if len(calls) <= delete_errors:
+            raise APIConnectionError("timeout")
+        forget(torrent)  # tor_delete_recycle drops the torrent from the file map once the delete succeeded
+
+    sharing = Qbt.get_file_sharing_hashes.__get__(qbt)
+    with (
+        patch.multiple(qbt, create=True, tor_delete_recycle=delete_recycle, get_file_sharing_hashes=sharing),
+        patch("modules.qbittorrent.logger"),
+        patch("modules.qbit_error_handler.time.sleep"),
+    ):
+        make_remove_unregistered(qbt, hashes=hashes).rem_unregistered()
+    return calls
+
+
+@pytest.mark.parametrize("other", [(2, ""), (4, "Tracker is down."), (1, ""), (4, "Passkey not found")])
+def test_removal_keeps_files_another_torrent_uses(other):
+    assert _remove_from_shared_files([other]) == [("hash0", False)]
+
+
+def test_removal_keeps_files_of_a_torrent_whose_delete_failed():
+    """Both delete attempts for the first torrent fail, so it stays and the second must not take the files."""
+    calls = _remove_from_shared_files([(4, "UNREGISTERED")], delete_errors=2)
+
+    assert calls == [("hash0", False), ("hash0", False), ("hash1", False)]
+
+
+def test_removal_keeps_files_of_the_torrent_listed_before_it():
+    assert _remove_from_shared_files([(2, "")], listed_first=True) == [("hash0", False)]
+
+
+def test_removal_keeps_files_when_only_a_later_file_is_shared():
+    cfg = FakeConfig()
+    files = [SimpleNamespace(name="own.bin"), SimpleNamespace(name="shared.bin")]
+    pack = FakeTorrent(name="pack", hash="pack", files=files)
+    episode = FakeTorrent(name="episode", hash="episode", files=files[1:])
+    qbt = FakeQbtManager(torrents=[pack, episode], config=cfg)
+    for torrent in (pack, episode):
+        Qbt.add_torrent_files(qbt, torrent.hash, torrent.files, torrent.save_path)
+
+    assert Qbt.get_file_sharing_hashes(qbt, pack) == {"episode"}
+
+
+def test_removing_every_sharing_torrent_deletes_the_files_with_the_last_one():
+    others = [(4, "UNREGISTERED"), (4, "UNREGISTERED")]
+
+    assert _remove_from_shared_files(others) == [("hash0", False), ("hash1", False), ("hash2", True)]
+
+
+@pytest.mark.parametrize("limits", [{"max_torrents": 1}, {"hashes": ["hash0"]}])
+def test_removal_keeps_files_of_an_unregistered_torrent_that_stays(limits):
+    assert _remove_from_shared_files([(4, "UNREGISTERED")], **limits) == [("hash0", False)]
+
+
+def test_retry_after_failed_delete_keeps_files_another_torrent_uses():
+    assert _remove_from_shared_files([(2, "")], delete_errors=1) == [("hash0", False), ("hash0", False)]
