@@ -21,10 +21,9 @@ def _marker_epoch(unregistered_tag, tag):
     prefix = f"{unregistered_tag}_"
     if not unregistered_tag or not tag.startswith(prefix):
         return None
-    try:
-        return int(tag[len(prefix) :])
-    except ValueError:
-        return None
+    suffix = tag[len(prefix) :]
+    # int() alone accepts underscores, so "2_1767000000" from another config's tag would parse.
+    return int(suffix) if suffix.isdecimal() else None
 
 
 def find_pending_marker(unregistered_tag, check_tags):

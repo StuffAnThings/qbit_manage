@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from modules.core.remove_unregistered import BHD_TRACKER_DOMAIN
+from modules.core.remove_unregistered import _marker_epoch
 from modules.util import TorrentMessages
 from modules.util import list_in_text
 from tests.factories import FakeConfig
@@ -1280,6 +1281,19 @@ def test_marker_cleanup_api_error_does_not_replay_removal(failing_call):
     assert len(qbt.tor_delete_recycle_calls) == 1
     assert stats["rem_unreg"] == 1
     assert any("T.Cleanup" in names for names, _, _ in cfg.webhooks_factory.notify_calls)
+
+
+@pytest.mark.parametrize(
+    "tag, epoch",
+    [
+        ("unregisteredCheck_1767000000", 1767000000),
+        ("unregisteredCheck_2_1767000000", None),
+        ("unregisteredCheck_B_1767000000", None),
+    ],
+)
+def test_marker_epoch_ignores_other_configs_tag(tag, epoch):
+    """int() accepts underscores, so a config using unregisteredCheck_2 must not have its markers claimed here."""
+    assert _marker_epoch("unregisteredCheck", tag) == epoch
 
 
 def test_empty_unregistered_tag_matches_no_tags():
