@@ -136,6 +136,14 @@ export const settingsSchema = {
             items: { type: 'text' }
         },
         {
+            name: 'rem_unregistered_ignore_categories',
+            type: 'array',
+            label: 'Ignore Categories for Unregistered Removal and Tracker Errors',
+            description: 'Case-sensitive category names to skip, with their subcategories, when removing unregistered torrents and adding or clearing tracker error tags. An empty entry ("") skips uncategorized torrents.',
+            items: { type: 'text' },
+            default: []
+        },
+        {
             name: 'rem_unregistered_grace_minutes',
             type: 'number',
             label: 'Remove Unregistered Grace Period (minutes)',
