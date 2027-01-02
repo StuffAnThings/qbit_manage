@@ -87,14 +87,14 @@ def test_apprise_summarizes_fewer_files_with_long_paths():
     config = MagicMock()
     config.post.return_value.status_code = 200
     hooks = Webhooks(config, {}, apprise=SimpleNamespace(api_url="https://apprise.invalid", notify_url="test"))
-    files = ["/downloads/" + "x" * 5000]
+    files = ["/downloads/" + "x" * 40000]
     payload = {"function": "rem_orphaned", "body": files[0] + "\nNot Deleting 1 Orphaned files", "orphaned_files": files}
 
     hooks.request_and_check("apprise", payload)
 
     sent = config.post.call_args.kwargs["json"]
     assert "Not Deleting 1 Orphaned files" in sent["body"]
-    assert len(sent["body"]) < 4000
+    assert len(sent["body"]) < 32768
 
 
 def test_small_apprise_file_notification_preserves_body():
@@ -149,7 +149,7 @@ def test_large_apprise_notification_for_other_function_keeps_payload():
     config = MagicMock()
     config.post.return_value.status_code = 200
     hooks = Webhooks(config, {}, apprise=SimpleNamespace(api_url="https://apprise.invalid", notify_url="test"))
-    payload = {"function": "category", "body": "x" * 5000, "files": ["test"] * 11}
+    payload = {"function": "category", "body": "x" * 40000, "files": ["test"] * 11}
 
     hooks.request_and_check("apprise", payload)
 
@@ -160,11 +160,32 @@ def test_apprise_caps_long_cleanup_summary():
     config = MagicMock()
     config.post.return_value.status_code = 200
     hooks = Webhooks(config, {}, apprise=SimpleNamespace(api_url="https://apprise.invalid", notify_url="test"))
-    summary = "Did not delete 11 files from " + "x" * 5000
+    summary = "Did not delete 11 files from " + "x" * 40000
 
     hooks.request_and_check("apprise", {"function": "cleanup_dirs", "body": summary, "files": ["test"] * 11})
 
     sent = config.post.call_args.kwargs["json"]["body"]
     assert sent.startswith("Did not delete 11 files from ")
-    assert len(sent) <= 4000
+    assert len(sent) == 32768
     assert "logs" in sent
+
+
+@pytest.mark.parametrize("character", ["x", "界"])
+@pytest.mark.parametrize("body_length", [32768, 32769])
+def test_apprise_body_limit_counts_characters(character, body_length):
+    config = MagicMock()
+    config.post.return_value.status_code = 200
+    hooks = Webhooks(config, {}, apprise=SimpleNamespace(api_url="https://apprise.invalid", notify_url="test"))
+    summary = "Not Deleting 1 Orphaned files"
+    filename = character * (body_length - len(summary) - 1)
+    body = f"{filename}\n{summary}"
+
+    hooks.request_and_check("apprise", {"function": "rem_orphaned", "body": body, "orphaned_files": [filename]})
+
+    sent = config.post.call_args.kwargs["json"]["body"]
+    if body_length == 32768:
+        assert sent == body
+    else:
+        assert sent.startswith(summary)
+        assert "logs" in sent
+        assert filename not in sent

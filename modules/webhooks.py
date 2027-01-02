@@ -12,7 +12,7 @@ from modules.util import Failed
 logger = util.logger
 
 GROUP_NOTIFICATION_LIMIT = 10
-APPRISE_FILE_BODY_LIMIT = 4000
+APPRISE_FILE_BODY_LIMIT = 32_768  # Apprise API inherits NotifyBase.body_maxlen.
 
 
 class Webhooks:
