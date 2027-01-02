@@ -492,6 +492,8 @@ This is handy when you have automatically generated files that certain OSs decid
 | `api_url`    | Apprise API Endpoint URL                                            | N/A            | <center>✅</center> |
 | `notify_url` | [Notification Services URL](https://github.com/caronc/apprise/wiki) | N/A            | <center>✅</center> |
 
+Apprise orphan-removal and directory-cleanup notifications summarize file lists with more than 10 entries or bodies longer than 4,000 characters. The notification keeps the final action summary, including dry-run status, and the complete file list remains in the logs. Other webhook destinations receive the full payload.
+
 ## **notifiarr:**
 
 ---
