@@ -12,6 +12,7 @@ from modules.util import Failed
 logger = util.logger
 
 GROUP_NOTIFICATION_LIMIT = 10
+APPRISE_FILE_BODY_LIMIT = 32_768  # Apprise API inherits NotifyBase.body_maxlen.
 
 
 class Webhooks:
@@ -45,6 +46,8 @@ class Webhooks:
         Send a webhook request and check for errors.
         retry up to 6 times if the response is a 500+ error.
         """
+        if webhook == "apprise":
+            json = self._apprise_payload(json)
         retry_count = 0
         retry_attempts = 6
         request_delay = 2
@@ -65,6 +68,22 @@ class Webhooks:
             retry_count += 1
         logger.warning(f"({response.status_code} [{response.reason}]) after {retry_attempts} attempts.")
 
+    def _apprise_payload(self, payload):
+        """Keep large file notifications concise without changing other webhook payloads."""
+        payload = dict(payload)
+        file_key = {"rem_orphaned": "orphaned_files", "cleanup_dirs": "files"}.get(payload.get("function"))
+        if file_key:
+            files = payload.pop(file_key, [])
+            body = payload.get("body", "")
+            if len(files) > GROUP_NOTIFICATION_LIMIT or len(body) > APPRISE_FILE_BODY_LIMIT:
+                summary = body.rsplit("\n", 1)[-1]
+                notice = "Full file list is available in the qbit_manage logs."
+                available = APPRISE_FILE_BODY_LIMIT - len(notice) - 1
+                if len(summary) > available:
+                    summary = summary[: available - 3] + "..."
+                payload["body"] = f"{summary}\n{notice}"
+        return payload
+
     def _request(self, webhooks, json):
         """
         Send a webhook request via request_and_check.
@@ -74,6 +93,7 @@ class Webhooks:
         logger.trace(f"JSON: {json}")
         for webhook in list(set(webhooks)):
             response = None
+            service = {"notifiarr": "Notifiarr", "apprise": "Apprise"}.get(webhook, "Webhook")
             logger.trace(f"Webhook: {webhook}")
             if webhook is None:
                 break
@@ -96,15 +116,15 @@ class Webhooks:
                         and "details" in response_json
                         and "response" in response_json["details"]
                     ):
-                        logger.error(f"Notifiarr Error: Unable to send notification ({response_json['details']['response']})")
+                        logger.error(f"{service} Error: Unable to send notification ({response_json['details']['response']})")
                         skip = True
                     if (
                         response.status_code >= 400 or ("result" in response_json and response_json["result"] == "error")
                     ) and skip is False:
-                        logger.error(f"Notifiarr Error: Unable to send notification ({response.status_code} [{response.reason}])")
+                        logger.error(f"{service} Error: Unable to send notification ({response.status_code} [{response.reason}])")
                 except (JSONDecodeError, requestsJSONDecodeError):
                     if response.status_code >= 400:
-                        logger.error(f"Notifiarr Error: Unable to send notification ({response.status_code} [{response.reason}])")
+                        logger.error(f"{service} Error: Unable to send notification ({response.status_code} [{response.reason}])")
 
     def start_time_hooks(self, start_time):
         """Send a webhook to notify that the run has started."""
