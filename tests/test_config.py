@@ -6,6 +6,10 @@ running qBittorrent instance) and exercises validate_required_sections() directl
 
 from __future__ import annotations
 
+import os
+import time
+from unittest.mock import MagicMock
+
 import pytest
 
 from modules.config import Config
@@ -122,3 +126,39 @@ class TestProcessConfigNohardlinks:
 
         with pytest.raises(Failed, match="ignore_category_dir must be a boolean type"):
             cfg.process_config_nohardlinks()
+
+
+@pytest.mark.parametrize("location", ["Recycle Bin", "Orphaned Data"])
+def test_cleanup_notification_lists_only_eligible_files_once(tmp_path, monkeypatch, location):
+    root = tmp_path / "cleanup"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    eligible = [root / "old-root.mkv", nested / "old-nested.mkv"]
+    excluded = [root / "new-root.mkv", nested / "new-nested.mkv"]
+    for path in [*eligible, *excluded]:
+        path.write_text("test")
+    now = time.time()
+    for path in eligible:
+        os.utime(path, (now - 2 * 86400, now - 2 * 86400))
+    for path in excluded:
+        os.utime(path, (now, now))
+    logger = MagicMock()
+    logger.print_line.side_effect = lambda text, *args, **kwargs: [str(text)]
+    logger.separator.side_effect = lambda text, *args, **kwargs: [str(text)]
+    monkeypatch.setattr("modules.config.logger", logger)
+    cfg = _make_config({})
+    cfg.commands = {"skip_cleanup": False, "rem_orphaned": True}
+    cfg.recyclebin = {"enabled": True, "empty_after_x_days": 1, "split_by_category": False}
+    cfg.orphaned = {"empty_after_x_days": 1}
+    cfg.recycle_dir = cfg.orphaned_dir = str(root)
+    cfg.dry_run = True
+    cfg.loglevel = "DRYRUN"
+    cfg.send_notifications = MagicMock()
+
+    assert cfg.cleanup_dirs(location) == len(eligible)
+
+    cfg.send_notifications.assert_called_once()
+    payload = cfg.send_notifications.call_args.args[0]
+    assert sorted(payload["files"]) == sorted(path.name for path in eligible)
+    assert "Did not delete 2 files" in payload["body"]
+    assert all(path.exists() for path in [*eligible, *excluded])

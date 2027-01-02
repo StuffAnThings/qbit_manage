@@ -1306,8 +1306,8 @@ class Config:
                 location_files = []
                 for r_path in location_path_list:
                     try:
-                        for path, subdirs, files in os.walk(r_path):
-                            for name in files:
+                        for path, subdirs, filenames in os.walk(r_path):
+                            for name in filenames:
                                 location_files.append(os.path.join(path, name))
                     except PermissionError as e:
                         logger.warning(f"Permission denied accessing directory {r_path}: {e}. Skipping this directory.")
