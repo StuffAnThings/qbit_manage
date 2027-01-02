@@ -19,10 +19,6 @@ def _seed_tdel_dict(sl, torrent, body="ratio>=max"):
     }
 
 
-def _seed_torrentinfo(sl, torrent, msg=("",), status=(2,)):
-    sl.qbt.torrentinfo[torrent.name] = {"msg": list(msg), "status": list(status)}
-
-
 def test_cleanup_deletes_torrent_and_dispatches_notification(share_limits_factory, torrent_factory, group_config_factory):
     t = torrent_factory(
         hash="a" * 40,
@@ -35,7 +31,6 @@ def test_cleanup_deletes_torrent_and_dispatches_notification(share_limits_factor
         share_limits_config=OrderedDict([("noHL", group_config_factory(priority=1.0, cleanup=True))]),
     )
     _seed_tdel_dict(sl, t)
-    _seed_torrentinfo(sl, t)
 
     sl.cleanup_torrents_for_group("noHL", 1.0)
 
@@ -60,16 +55,14 @@ def test_cleanup_skips_when_content_path_changed(share_limits_factory, torrent_f
         "content_path": "/data/torrents/SOMETHING_ELSE",
         "body": "ratio>=max",
     }
-    _seed_torrentinfo(sl, t)
 
     sl.cleanup_torrents_for_group("noHL", 1.0)
 
     assert sl.qbt.tor_delete_recycle_calls == []
 
 
-def test_cleanup_with_cross_seed_working_keeps_contents(share_limits_factory, torrent_factory, group_config_factory, monkeypatch):
-    """When cross-seed is present AND a peer's tracker is working, only the
-    .torrent is deleted — content is preserved."""
+def test_cleanup_keeps_contents_another_torrent_uses(share_limits_factory, torrent_factory, group_config_factory, monkeypatch):
+    """Only the .torrent is deleted while another torrent uses the files, also with this torrent's tracker down."""
     import os
 
     t = torrent_factory(hash="a" * 40, name="A", content_path="/data/torrents/A")
@@ -77,9 +70,10 @@ def test_cleanup_with_cross_seed_working_keeps_contents(share_limits_factory, to
         torrents=[t],
         share_limits_config=OrderedDict([("noHL", group_config_factory(priority=1.0, cleanup=True))]),
     )
-    sl.qbt.cross_seed_map[t.hash] = True  # has_cross_seed → True
+    sl.qbt.cross_seed_map[t.hash] = True
+    sl.qbt.file_sharing_map[t.hash] = {"b" * 40}
+    sl.qbt.torrentinfo[t.name] = {"msg": ["TRACKER IS DOWN."], "status": [5]}
     _seed_tdel_dict(sl, t)
-    _seed_torrentinfo(sl, t, msg=[""], status=[2])  # "" in msg → working
     monkeypatch.setattr(os.path, "exists", lambda path: True)
 
     sl.cleanup_torrents_for_group("noHL", 1.0)
@@ -90,7 +84,7 @@ def test_cleanup_with_cross_seed_working_keeps_contents(share_limits_factory, to
     assert sl.stats_deleted == 1
 
 
-def test_cleanup_with_no_cross_seed_deletes_contents(share_limits_factory, torrent_factory, group_config_factory, monkeypatch):
+def test_cleanup_deletes_contents_no_other_torrent_uses(share_limits_factory, torrent_factory, group_config_factory, monkeypatch):
     import os
 
     t = torrent_factory(hash="a" * 40, name="A", content_path="/data/torrents/A")
@@ -99,7 +93,6 @@ def test_cleanup_with_no_cross_seed_deletes_contents(share_limits_factory, torre
         share_limits_config=OrderedDict([("noHL", group_config_factory(priority=1.0, cleanup=True))]),
     )
     _seed_tdel_dict(sl, t)
-    _seed_torrentinfo(sl, t, msg=["unregistered"], status=[4])
     monkeypatch.setattr(os.path, "exists", lambda path: True)
 
     sl.cleanup_torrents_for_group("noHL", 1.0)
@@ -122,7 +115,6 @@ def test_cleanup_batches_notifications_past_group_limit(share_limits_factory, to
     )
     for t in torrents:
         _seed_tdel_dict(sl, t)
-        _seed_torrentinfo(sl, t, msg=["unregistered"], status=[4])
     monkeypatch.setattr(os.path, "exists", lambda path: True)
 
     sl.cleanup_torrents_for_group("noHL", 1.0)
@@ -130,7 +122,7 @@ def test_cleanup_batches_notifications_past_group_limit(share_limits_factory, to
     # 12 deletions
     assert len(sl.qbt.tor_delete_recycle_calls) == 12
     # One grouped notification (the "AND content files" branch — all torrents
-    # took the no-cross-seed path).
+    # took the unshared-files path).
     notifications = sl.config.notifications_sent
     assert len(notifications) == 1
     assert notifications[0]["torrents_deleted_and_contents"] is True
@@ -141,7 +133,7 @@ def test_cleanup_batches_notifications_for_torrent_only_path(
     share_limits_factory, torrent_factory, group_config_factory, monkeypatch
 ):
     """Batched notifications when only the 'torrent-only' deletion path fires
-    (cross-seed present, working) — verifies the t_deleted batch branch."""
+    (files used by another torrent) — verifies the t_deleted batch branch."""
     import os
 
     torrents = [torrent_factory(hash=f"{i:040x}", name=f"T{i}", content_path=f"/data/torrents/T{i}") for i in range(12)]
@@ -151,8 +143,7 @@ def test_cleanup_batches_notifications_for_torrent_only_path(
     )
     for t in torrents:
         _seed_tdel_dict(sl, t)
-        _seed_torrentinfo(sl, t, msg=[""], status=[2])
-        sl.qbt.cross_seed_map[t.hash] = True
+        sl.qbt.file_sharing_map[t.hash] = {"f" * 40}
     monkeypatch.setattr(os.path, "exists", lambda path: True)
 
     sl.cleanup_torrents_for_group("noHL", 1.0)
@@ -173,7 +164,6 @@ def test_cleanup_dry_run_does_not_call_delete(share_limits_factory, torrent_fact
         config_overrides={"dry_run": True},
     )
     _seed_tdel_dict(sl, t)
-    _seed_torrentinfo(sl, t)
     monkeypatch.setattr(os.path, "exists", lambda path: True)
 
     sl.cleanup_torrents_for_group("noHL", 1.0)

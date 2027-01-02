@@ -135,7 +135,7 @@ This section defines any settings defined in the configuration.
 
 `stalled_tag` only fires when `tag_stalled_torrents: true` is also set. The boolean toggle activates the feature; this string is the tag name applied.
 
-**Cross-seed interplay:** even with `rem_unregistered_filter_completed: true`, the rem_unregistered logic still checks for cross-seed siblings before deleting torrent data — a torrent registered as unregistered AND completed will still preserve its data files if a sibling cross-seed shares the save path. See [share_limits cleanup notes](#share_limits) for the full cross-seed safety model.
+**Cross-seed interplay:** even with `rem_unregistered_filter_completed: true`, the rem_unregistered logic still checks for cross-seed siblings before deleting torrent data — a torrent registered as unregistered AND completed will still preserve its data files if a sibling cross-seed uses any of those files. See [share_limits cleanup notes](#share_limits) for the full cross-seed safety model.
 
 ## **directory:**
 
@@ -370,9 +370,9 @@ share_limits:
 
 Walkthrough: torrent reaches `max_ratio >= 2.0` → marked cleanup-eligible → qBittorrent removes the torrent from its session → data files are moved to `recyclebin.recycle_bin_path` (or `<root_dir>/.RecycleBin` if not set) → kept for 7 days, then permanently deleted by the recyclebin sweep.
 
-**Cleanup + cross-seed safety:** if the torrent being cleaned up shares its save path with another active torrent (cross-seed), the torrent is removed from qBittorrent but the data files are preserved on disk. The sibling cross-seed continues seeding uninterrupted.
+**Cleanup + cross-seed safety:** if another torrent uses any of the files of the torrent being cleaned up (cross-seed), the torrent is removed from qBittorrent but its data files are preserved on disk, whatever the other torrent's name, state or tracker status. The files are removed together with the last torrent that uses them.
 
-**Cross-seed safety extends to `rem_unregistered` and `tag_nohardlinks` paths as well.** Both commands check for sibling torrents sharing the same save path before any destructive operation. `rem_unregistered` will preserve data when a cross-seed sibling exists; `tag_nohardlinks` is read-only and never deletes (only adds/removes tags), so no cross-seed gate is needed in that path.
+**Cross-seed safety extends to `rem_unregistered` and `tag_nohardlinks` paths as well.** `rem_unregistered` preserves data while another torrent uses any of its files; `tag_nohardlinks` is read-only and never deletes (only adds/removes tags), so no cross-seed gate is needed in that path.
 
 **Behavior note:** the default `0` means **stop upload** (rate-limit to zero) once share limits are reached, when `cleanup: false`. Set to `-1` for unlimited upload after limits are reached, or any positive value (KiB/s) to throttle to a specific rate. QBM clears the share limits in qBittorrent to prevent the client from pausing the torrent, then applies this upload cap — so the torrent keeps seeding at the specified rate indefinitely.
 

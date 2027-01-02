@@ -390,6 +390,7 @@ class FakeQbtManager:
         # Records of calls — used by tests to assert behavior
         self.tor_delete_recycle_calls = []
         self.cross_seed_map = {}
+        self.file_sharing_map = {}
         # Mirror Qbt.torrentfiles — populated by add_torrent_files in production,
         # exposed here so cross-seed-aware tests can pre-seed it directly.
         self.torrentfiles = {}
@@ -438,6 +439,9 @@ class FakeQbtManager:
 
     def has_cross_seed(self, torrent):
         return self.cross_seed_map.get(torrent.hash, False)
+
+    def get_file_sharing_hashes(self, torrent):
+        return self.file_sharing_map.get(torrent.hash, set())
 
     def tor_delete_recycle(self, torrent, attr):
         self.tor_delete_recycle_calls.append((torrent, copy.deepcopy(attr)))

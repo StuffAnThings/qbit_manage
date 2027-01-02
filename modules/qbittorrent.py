@@ -327,10 +327,19 @@ class Qbt:
             logger.trace(f"Torrent: {t_name} [Hash: {t_hash}] has no cross seeds.")
         return cross_seed
 
-    def remove_torrent_files(self, torrent):
-        """Update the torrent_files list after a torrent is deleted"""
-        torrent_hash = torrent.hash
+    def get_file_sharing_hashes(self, torrent):
+        """Return the hashes of the other torrents that use any of the torrent's files."""
+        sharing = set()
         for file in torrent.files:
+            entry = self.torrentfiles[os.path.join(torrent.save_path, file.name)]
+            sharing.add(entry["original"])
+            sharing.update(entry["cross_seed"])
+        return sharing - {torrent.hash, None}
+
+    def remove_torrent_files(self, torrent, files=None):
+        """Update the torrent_files list after a torrent is deleted; pass files once qBittorrent no longer has it."""
+        torrent_hash = torrent.hash
+        for file in torrent.files if files is None else files:
             full_path = os.path.join(torrent.save_path, file.name)
             if self.torrentfiles[full_path]["original"] == torrent_hash:
                 if len(self.torrentfiles[full_path]["cross_seed"]) > 0:
@@ -529,11 +538,8 @@ class Qbt:
 
     def tor_delete_recycle(self, torrent, info):
         """Move torrent to recycle bin"""
-        try:
-            self.remove_torrent_files(torrent)
-        except ValueError:
-            logger.debug(f"Torrent {torrent.name} has already been removed from torrent files.")
-
+        # Read now: qBittorrent cannot list the files of a torrent it has deleted.
+        files = torrent.files
         tor_files = []
 
         @handle_qbit_api_errors(context="tor_delete_recycle_get_files", retry_attempts=1)
@@ -673,6 +679,11 @@ class Qbt:
                 torrent.delete(delete_files=True)
             else:
                 torrent.delete(delete_files=False)
+        # Only a torrent that is really gone stops counting as a user of its files.
+        try:
+            self.remove_torrent_files(torrent, files)
+        except ValueError:
+            logger.debug(f"Torrent {torrent.name} has already been removed from torrent files.")
         try:
             if torrent in self.torrent_list:
                 self.torrent_list.remove(torrent)
